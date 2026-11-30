@@ -2,12 +2,10 @@
 
 ## Install & Setup
 
-```bash
-# Option 1: Download binary (macOS Apple Silicon example)
-curl -L https://github.com/TheJumpCloud/jc-cli/releases/latest/download/jc-darwin-arm64 -o jc
-chmod +x jc && sudo mv jc /usr/local/bin/
+Download the pre-built binary for your platform as shown in the README's
+[Pre-built binaries](../README.md#pre-built-binaries) section, or build from source:
 
-# Option 2: Build from source
+```bash
 git clone https://github.com/TheJumpCloud/jc-cli.git && cd jc-cli && make install
 
 # Run the setup wizard (walks you through auth, org, output prefs)
