@@ -3,6 +3,7 @@ package mcp
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -318,4 +319,315 @@ func rawRecords(t *testing.T, recs []map[string]any) []json.RawMessage {
 		out[i] = b
 	}
 	return out
+}
+
+// dashboardServer serves the dashboard's endpoints; users and devices are
+// the raw /systemusers and /systems results, and usersStatus overrides the
+// /systemusers status code when non-zero.
+func dashboardServer(t *testing.T, users, devices []map[string]any, usersStatus int) *httptest.Server {
+	t.Helper()
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/api/systemusers":
+			if usersStatus != 0 {
+				w.WriteHeader(usersStatus)
+				return
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{"totalCount": len(users), "results": users})
+		case "/api/systems":
+			_ = json.NewEncoder(w).Encode(map[string]any{"totalCount": len(devices), "results": devices})
+		case "/api/commands", "/api/applications":
+			_ = json.NewEncoder(w).Encode(map[string]any{"totalCount": 3, "results": []map[string]any{{}, {}, {}}})
+		case "/api/v2/usergroups", "/api/v2/systemgroups", "/api/v2/policies":
+			_ = json.NewEncoder(w).Encode([]map[string]any{{"id": "g1"}, {"id": "g2"}})
+		case "/insights/directory/v1/events/count":
+			_ = json.NewEncoder(w).Encode(map[string]int{"count": 7})
+		default:
+			w.WriteHeader(404)
+		}
+	}))
+	t.Cleanup(ts.Close)
+	overrideV1ClientForTest(t, ts.URL)
+	overrideV2ClientForTest(t, ts.URL)
+	overrideInsightsClientForTest(t, ts.URL)
+	return ts
+}
+
+// Review finding 1: an unreadable-records warning is not a fetch failure.
+// Every user unreadable and an empty /systems must still render the
+// dashboard (with the resource and event counts that did load), not
+// "all API calls failed".
+func TestDashboard_AllUsersUnreadableNoDevicesStillRenders(t *testing.T) {
+	setupToolTest(t)
+	dashboardServer(t, []map[string]any{{"suspended": "yes"}, {"suspended": "no"}}, []map[string]any{}, 0)
+
+	data, err := fetchDashboardData(context.Background())
+	if err != nil {
+		t.Fatalf("decode warnings must not fail the dashboard: %v", err)
+	}
+	if !data.Users.Unavailable || !hasWarning(data.Warnings, "users:", "all 2 records could not be read") {
+		t.Errorf("users must be unavailable with a warning: %+v %v", data.Users, data.Warnings)
+	}
+	if data.Devices.Unavailable || data.Devices.Total != 0 {
+		t.Errorf("devices fetched fine and are genuinely empty: %+v", data.Devices)
+	}
+	if data.Resources == nil || data.Resources.Commands != 3 || data.Events == nil || data.Events.Last24h != 7 {
+		t.Errorf("counts that loaded must be kept: resources=%+v events=%+v", data.Resources, data.Events)
+	}
+}
+
+// The bail-out still fires when the fetches themselves fail.
+func TestDashboard_AllFetchesFailedStillErrors(t *testing.T) {
+	setupToolTest(t)
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(500)
+	}))
+	t.Cleanup(ts.Close)
+	overrideV1ClientForTest(t, ts.URL)
+	overrideV2ClientForTest(t, ts.URL)
+	overrideInsightsClientForTest(t, ts.URL)
+	if _, err := fetchDashboardData(context.Background()); err == nil || !strings.Contains(err.Error(), "all API calls failed") {
+		t.Fatalf("want all API calls failed, got %v", err)
+	}
+}
+
+// Review finding 5: a failed users fetch shows n/a, not 0 users / 0% MFA.
+func TestDashboard_UsersFetchFailureMarksUnavailable(t *testing.T) {
+	setupToolTest(t)
+	dashboardServer(t, nil, []map[string]any{{"os": "Mac OS X", "lastContact": "2026-03-31T11:30:00Z"}}, 500)
+
+	data, err := fetchDashboardData(context.Background())
+	if err != nil {
+		t.Fatalf("devices loaded, dashboard must render: %v", err)
+	}
+	if !data.Users.Unavailable {
+		t.Errorf("failed users fetch must be unavailable, got %+v", data.Users)
+	}
+	if data.Devices.Unavailable || data.Devices.Total != 1 {
+		t.Errorf("devices = %+v", data.Devices)
+	}
+	if !hasWarning(data.Warnings, "listing users") {
+		t.Errorf("missing fetch error: %v", data.Warnings)
+	}
+}
+
+// Review findings 2 and 3: when every record in a device-view list is
+// unreadable, the list is flagged unavailable so the page does not say
+// "No policies applied." / "—" / no Disks section.
+func TestFetchDeviceViewData_AllUnreadableMarkedUnavailable(t *testing.T) {
+	setupToolTest(t)
+	device := map[string]any{"_id": "bb11cc22dd33ee44ff550001", "hostname": "alice-mbp", "os": "Mac OS X"}
+	ts := startDeviceViewServer(t, device, nil, nil,
+		[]map[string]any{{"to": []any{}}, {"to": "pol"}},
+		[]map[string]any{{"id": "pol-fde", "name": "FDE Required"}},
+		[]map[string]any{},
+		[]map[string]any{{"user": 5}},
+		[]map[string]any{{"size": "big"}},
+		[]map[string]any{})
+	t.Cleanup(ts.Close)
+	overrideV1ClientForTest(t, ts.URL)
+	overrideV2ClientForTest(t, ts.URL)
+	overrideInsightsClientForTest(t, ts.URL)
+
+	data, err := fetchDeviceViewData(context.Background(), deviceViewArgs{Device: "alice-mbp"})
+	if err != nil {
+		t.Fatalf("fetch: %v", err)
+	}
+	if !data.PoliciesUnavailable || len(data.Policies) != 0 {
+		t.Errorf("policies must be unavailable, not none: unavailable=%v %+v", data.PoliciesUnavailable, data.Policies)
+	}
+	if data.SystemInsights == nil {
+		t.Fatal("system insights must be present to carry the unavailable flags")
+	}
+	if !data.SystemInsights.LoggedInUsersUnavailable || !data.SystemInsights.DisksUnavailable {
+		t.Errorf("insights flags = %+v", data.SystemInsights)
+	}
+}
+
+// Partial reads are not unavailable: readable rows still show.
+func TestFetchDeviceViewData_PartialUnreadableNotUnavailable(t *testing.T) {
+	setupToolTest(t)
+	device := map[string]any{"_id": "bb11cc22dd33ee44ff550001", "hostname": "alice-mbp", "os": "Mac OS X"}
+	ts := startDeviceViewServer(t, device, nil, nil,
+		[]map[string]any{{"to": map[string]any{"type": "policy", "id": "pol-fde"}}, {"to": []any{}}},
+		[]map[string]any{{"id": "pol-fde", "name": "FDE Required"}},
+		[]map[string]any{},
+		[]map[string]any{{"user": "alice"}, {"user": 5}},
+		[]map[string]any{{"mountpoint": "/", "size": 10}, {"size": "big"}},
+		[]map[string]any{})
+	t.Cleanup(ts.Close)
+	overrideV1ClientForTest(t, ts.URL)
+	overrideV2ClientForTest(t, ts.URL)
+	overrideInsightsClientForTest(t, ts.URL)
+
+	data, err := fetchDeviceViewData(context.Background(), deviceViewArgs{Device: "alice-mbp"})
+	if err != nil {
+		t.Fatalf("fetch: %v", err)
+	}
+	if data.PoliciesUnavailable || data.SystemInsights.LoggedInUsersUnavailable || data.SystemInsights.DisksUnavailable {
+		t.Errorf("partial reads must not be unavailable: %v %+v", data.PoliciesUnavailable, data.SystemInsights)
+	}
+}
+
+// Review finding 3: every SSH key unreadable is unavailable, not "No SSH keys."
+func TestFetchUserViewData_AllSSHKeysUnreadable(t *testing.T) {
+	setupToolTest(t)
+	user := map[string]any{"_id": "aabbccddee112233aabbcc01", "username": "alice", "activated": true}
+	ts := startUserViewServer(t, user, nil, nil, []map[string]any{{"id": "k1", "name": 5}}, []map[string]any{})
+	t.Cleanup(ts.Close)
+	overrideV1ClientForTest(t, ts.URL)
+	overrideV2ClientForTest(t, ts.URL)
+	overrideInsightsClientForTest(t, ts.URL)
+
+	data, err := fetchUserViewData(context.Background(), userViewArgs{User: "alice"})
+	if err != nil {
+		t.Fatalf("fetch: %v", err)
+	}
+	if !data.SSHKeysUnavailable {
+		t.Errorf("all keys unreadable must be unavailable: %+v", data)
+	}
+
+	// No keys at all is a genuine "none".
+	ts2 := startUserViewServer(t, user, nil, nil, []map[string]any{}, []map[string]any{})
+	t.Cleanup(ts2.Close)
+	overrideV1ClientForTest(t, ts2.URL)
+	overrideV2ClientForTest(t, ts2.URL)
+	overrideInsightsClientForTest(t, ts2.URL)
+	data, err = fetchUserViewData(context.Background(), userViewArgs{User: "alice"})
+	if err != nil {
+		t.Fatalf("fetch: %v", err)
+	}
+	if data.SSHKeysUnavailable {
+		t.Error("an empty key list is none, not unavailable")
+	}
+}
+
+func TestDeviceAndUserHTML_RenderUnavailable(t *testing.T) {
+	for _, s := range []string{"data.policies_unavailable", "insights.logged_in_users_unavailable", "insights.disks_unavailable"} {
+		if !strings.Contains(deviceHTML, s) {
+			t.Errorf("device.html does not render %q", s)
+		}
+	}
+	if !strings.Contains(userHTML, "data.ssh_keys_unavailable") {
+		t.Error("user.html does not render ssh_keys_unavailable")
+	}
+}
+
+// Review findings 4 and 6: the compliance section-drop branches.
+func TestFetchComplianceData_SectionDrops(t *testing.T) {
+	setupToolTest(t)
+	origNow := nowFunc
+	nowFunc = func() time.Time { return time.Date(2026, 5, 20, 12, 0, 0, 0, time.UTC) }
+	t.Cleanup(func() { nowFunc = origNow })
+
+	okUser := map[string]any{"_id": "u1", "activated": true, "totp_enabled": true}
+	badUser := map[string]any{"_id": "u2", "activated": "yes"}
+	okDevice := map[string]any{"_id": "d1", "os": "Mac OS X", "fde": map[string]any{"active": true}}
+	badDevice := map[string]any{"_id": "d2", "fde": "on"}
+	admins := func(n, bad int) []map[string]any {
+		out := make([]map[string]any, n)
+		for i := range out {
+			if i < bad {
+				out[i] = map[string]any{"_id": "a", "enableMultiFactor": "yes"}
+			} else {
+				out[i] = map[string]any{"_id": "a", "email": "a@x.com"}
+			}
+		}
+		return out
+	}
+
+	run := func(users, devices, adm []map[string]any) (*complianceData, error) {
+		ts := startComplianceServer(t, users, devices, adm)
+		t.Cleanup(ts.Close)
+		overrideV1ClientForTest(t, ts.URL)
+		return fetchComplianceData(context.Background())
+	}
+
+	t.Run("users all unreadable", func(t *testing.T) {
+		data, err := run([]map[string]any{badUser, badUser}, []map[string]any{okDevice}, admins(1, 0))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if data.MFA != nil || data.Passwords != nil {
+			t.Errorf("MFA and Passwords must be unavailable: %+v %+v", data.MFA, data.Passwords)
+		}
+		if !hasWarning(data.Warnings, "users:", "all 2 records could not be read") {
+			t.Errorf("warnings = %v", data.Warnings)
+		}
+	})
+
+	limit := complianceListLimit
+	t.Run("admins beyond the limit: every attempted record unreadable drops the section", func(t *testing.T) {
+		data, err := run([]map[string]any{okUser}, []map[string]any{okDevice}, admins(limit+50, limit))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if data.Admins != nil {
+			t.Errorf("admins must be unavailable, got %d listed", len(data.Admins.List))
+		}
+		if !hasWarning(data.Warnings, "admins:", fmt.Sprintf("all %d records could not be read", limit)) {
+			t.Errorf("warning must count what was attempted: %v", data.Warnings)
+		}
+	})
+
+	t.Run("admins beyond the limit: partial unreadable keeps the section", func(t *testing.T) {
+		data, err := run([]map[string]any{okUser}, []map[string]any{okDevice}, admins(limit+50, 1))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if data.Admins == nil || len(data.Admins.List) != limit-1 {
+			t.Errorf("admins = %+v", data.Admins)
+		}
+		if !hasWarning(data.Warnings, "admins:", fmt.Sprintf("1 of %d records could not be read", limit)) {
+			t.Errorf("warnings = %v", data.Warnings)
+		}
+	})
+
+	t.Run("all three unreadable", func(t *testing.T) {
+		_, err := run([]map[string]any{badUser}, []map[string]any{badDevice}, admins(2, 2))
+		if err == nil || !strings.Contains(err.Error(), "all compliance sub-fetches failed") {
+			t.Fatalf("want all compliance sub-fetches failed, got %v", err)
+		}
+	})
+}
+
+// A real fetch failure elsewhere (commands) plus every user unreadable and
+// no devices: users were fetched, so the dashboard still renders with both
+// the fetch error and the unreadable warning. Guards against the bail-out
+// treating "fetched but unreadable" as "nothing loaded".
+func TestDashboard_FetchErrorPlusUnreadableUsersStillRenders(t *testing.T) {
+	setupToolTest(t)
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/api/systemusers":
+			_ = json.NewEncoder(w).Encode(map[string]any{"totalCount": 1, "results": []map[string]any{{"suspended": "yes"}}})
+		case "/api/systems", "/api/applications":
+			_ = json.NewEncoder(w).Encode(map[string]any{"totalCount": 0, "results": []map[string]any{}})
+		case "/api/commands":
+			w.WriteHeader(500)
+		case "/api/v2/usergroups", "/api/v2/systemgroups", "/api/v2/policies":
+			_ = json.NewEncoder(w).Encode([]map[string]any{})
+		case "/insights/directory/v1/events/count":
+			_ = json.NewEncoder(w).Encode(map[string]int{"count": 0})
+		default:
+			w.WriteHeader(404)
+		}
+	}))
+	t.Cleanup(ts.Close)
+	overrideV1ClientForTest(t, ts.URL)
+	overrideV2ClientForTest(t, ts.URL)
+	overrideInsightsClientForTest(t, ts.URL)
+
+	data, err := fetchDashboardData(context.Background())
+	if err != nil {
+		t.Fatalf("users were fetched; the dashboard must render: %v", err)
+	}
+	if !data.Users.Unavailable || !hasWarning(data.Warnings, "users:", "all 1 records could not be read") {
+		t.Errorf("users = %+v, warnings = %v", data.Users, data.Warnings)
+	}
+	if !hasWarning(data.Warnings, "commands") {
+		t.Errorf("the commands fetch error must still be reported: %v", data.Warnings)
+	}
 }

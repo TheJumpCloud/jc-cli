@@ -243,9 +243,13 @@
     });
   }
 
-  function renderSSHKeys(keys) {
+  function renderSSHKeys(keys, unavailable) {
     var root = document.getElementById("ssh-keys");
     clear(root);
+    if (unavailable) {
+      root.appendChild(el("div", { className: "empty", textContent: "Unavailable: SSH key records could not be read." }));
+      return;
+    }
     if (!keys || keys.length === 0) {
       root.appendChild(el("div", { className: "empty", textContent: "No SSH keys." }));
       return;
@@ -320,7 +324,7 @@
     // so this projection renamed its block to stop the two colliding.
     renderHeader(data.user || {}, data.mfa_enrollment || {});
     renderGroups(data.groups);
-    renderSSHKeys(data.ssh_keys);
+    renderSSHKeys(data.ssh_keys, data.ssh_keys_unavailable);
     renderEvents(data.recent_events || []);
   }
 

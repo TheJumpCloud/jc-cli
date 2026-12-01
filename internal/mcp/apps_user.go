@@ -38,12 +38,15 @@ type userViewArgs struct {
 // per-card UI, and a Warnings list when a sub-fetch failed but the
 // overall view is still useful.
 type userViewData struct {
-	User         userHeader        `json:"user"`
-	MFA          userMFA           `json:"mfa_enrollment"`
-	Groups       []usergroups.Ref  `json:"groups"`
-	SSHKeys      []userSSHKey      `json:"ssh_keys"`
-	RecentEvents []json.RawMessage `json:"recent_events"`
-	Warnings     []string          `json:"warnings,omitempty"`
+	User    userHeader       `json:"user"`
+	MFA     userMFA          `json:"mfa_enrollment"`
+	Groups  []usergroups.Ref `json:"groups"`
+	SSHKeys []userSSHKey     `json:"ssh_keys"`
+	// SSHKeysUnavailable: key records came back but none could be read,
+	// so an empty SSHKeys means "unknown", not "no keys".
+	SSHKeysUnavailable bool              `json:"ssh_keys_unavailable,omitempty"`
+	RecentEvents       []json.RawMessage `json:"recent_events"`
+	Warnings           []string          `json:"warnings,omitempty"`
 }
 
 type userHeader struct {
@@ -230,6 +233,7 @@ func fetchUserViewData(ctx context.Context, args userViewArgs) (*userViewData, e
 		sort.Slice(keys, func(i, j int) bool { return keys[i].Name < keys[j].Name })
 		mu.Lock()
 		data.SSHKeys = keys
+		data.SSHKeysUnavailable = unreadable > 0 && len(keys) == 0
 		mu.Unlock()
 	}()
 

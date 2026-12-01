@@ -333,9 +333,13 @@
     });
   }
 
-  function renderPolicies(policies) {
+  function renderPolicies(policies, unavailable) {
     var root = document.getElementById("policies");
     clear(root);
+    if (unavailable) {
+      root.appendChild(el("div", { className: "empty", textContent: "Unavailable: policy records could not be read." }));
+      return;
+    }
     if (!policies || policies.length === 0) {
       root.appendChild(el("div", { className: "empty", textContent: "No policies applied." }));
       return;
@@ -372,7 +376,9 @@
     kv.appendChild(el("dd", { textContent: fmtUptime(insights.uptime_seconds) }));
     var liu = insights.logged_in_users || [];
     kv.appendChild(el("dt", { textContent: "Sessions" }));
-    if (liu.length === 0) {
+    if (insights.logged_in_users_unavailable) {
+      kv.appendChild(el("dd", { textContent: "Unavailable: records could not be read" }));
+    } else if (liu.length === 0) {
       kv.appendChild(el("dd", { textContent: "—" }));
     } else {
       // Show first 3 users; let the count overflow into "+N more".
@@ -384,7 +390,12 @@
 
     // Disks: one row per filesystem with a usage bar.
     var disks = insights.disks || [];
-    if (disks.length > 0) {
+    if (insights.disks_unavailable) {
+      var unavailHeader = el("h3", { textContent: "Disks" });
+      unavailHeader.style.marginTop = "12px";
+      root.appendChild(unavailHeader);
+      root.appendChild(el("div", { className: "empty", textContent: "Unavailable: disk records could not be read." }));
+    } else if (disks.length > 0) {
       var disksHeader = el("h3", { textContent: "Disks" });
       disksHeader.style.marginTop = "12px";
       root.appendChild(disksHeader);
@@ -465,7 +476,7 @@
     renderHeader(data.device || {}, data.status || {});
     renderDetails(data.device || {});
     renderGroups(data.groups);
-    renderPolicies(data.policies);
+    renderPolicies(data.policies, data.policies_unavailable);
     renderSystemInsights(data.system_insights);
     renderEvents(data.recent_events || []);
   }

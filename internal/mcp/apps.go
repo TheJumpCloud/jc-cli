@@ -351,7 +351,9 @@ func fetchDashboardData(ctx context.Context) (*dashboardData, error) {
 	var (
 		mu   sync.Mutex
 		data dashboardData
-		errs []string
+		errs []string // fetch failures
+		// decodeWarnings: records fetched fine but could not be read.
+		decodeWarnings []string
 	)
 	data.Timestamp = nowFunc().UTC().Format(time.RFC3339)
 	data.Resources = &resourceStats{} // shared across goroutines; fields set individually under mu
@@ -379,7 +381,7 @@ func fetchDashboardData(ctx context.Context) (*dashboardData, error) {
 		stats, unreadable := aggregateUserStats(result.Data)
 		mu.Lock()
 		if w := unreadableWarning("users", unreadable, len(result.Data), "counts are incomplete"); w != "" {
-			errs = append(errs, w)
+			decodeWarnings = append(decodeWarnings, w)
 		}
 		data.Users = stats
 		mu.Unlock()
@@ -406,7 +408,7 @@ func fetchDashboardData(ctx context.Context) (*dashboardData, error) {
 		stats, unreadable := aggregateDeviceStats(result.Data, nowFunc())
 		mu.Lock()
 		if w := unreadableWarning("devices", unreadable, len(result.Data), "counts are incomplete"); w != "" {
-			errs = append(errs, w)
+			decodeWarnings = append(decodeWarnings, w)
 		}
 		data.Devices = stats
 		mu.Unlock()
@@ -524,22 +526,31 @@ func fetchDashboardData(ctx context.Context) (*dashboardData, error) {
 
 	wg.Wait()
 
-	// Fill nil sections with zero-value structs so JSON output is consistent.
+	// Bail out only when API calls failed and neither users nor devices
+	// produced anything. errs holds fetch failures only: a section whose
+	// records could not be read was fetched fine, and its warning is the
+	// useful output, so it must not turn the dashboard into an error.
+	usersEmpty := data.Users == nil || (data.Users.Total == 0 && data.Users.Unreadable == 0)
+	devicesEmpty := data.Devices == nil || (data.Devices.Total == 0 && data.Devices.Unreadable == 0)
+	if len(errs) > 0 && usersEmpty && devicesEmpty {
+		return nil, fmt.Errorf("all API calls failed: %s", strings.Join(errs, "; "))
+	}
+
+	// Fill nil sections so JSON output is consistent. A nil users or
+	// devices section means its fetch failed: mark it unavailable so the
+	// UI shows n/a next to the error, not a confident zero.
 	if data.Users == nil {
-		data.Users = &userStats{}
+		data.Users = &userStats{Unavailable: true}
 	}
 	if data.Devices == nil {
-		data.Devices = &deviceStats{OSBreakdown: map[string]int{}}
+		data.Devices = &deviceStats{OSBreakdown: map[string]int{}, Unavailable: true}
 	}
 	if data.Events == nil {
 		data.Events = &eventStats{}
 	}
 
-	if len(errs) > 0 && data.Users.Total == 0 && data.Devices.Total == 0 {
-		return nil, fmt.Errorf("all API calls failed: %s", strings.Join(errs, "; "))
-	}
-	if len(errs) > 0 {
-		data.Warnings = errs
+	if warnings := append(errs, decodeWarnings...); len(warnings) > 0 {
+		data.Warnings = warnings
 	}
 
 	return &data, nil

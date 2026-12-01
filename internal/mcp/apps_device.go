@@ -46,13 +46,16 @@ type deviceViewArgs struct {
 // per-card UI, and a Warnings list when a sub-fetch failed but the
 // overall view is still useful.
 type deviceViewData struct {
-	Device         deviceHeader      `json:"device"`
-	Status         deviceStatusSnap  `json:"status"`
-	Groups         []usergroups.Ref  `json:"groups"`
-	Policies       []policyRef       `json:"policies"`
-	SystemInsights *deviceInsights   `json:"system_insights,omitempty"`
-	RecentEvents   []json.RawMessage `json:"recent_events"`
-	Warnings       []string          `json:"warnings,omitempty"`
+	Device   deviceHeader     `json:"device"`
+	Status   deviceStatusSnap `json:"status"`
+	Groups   []usergroups.Ref `json:"groups"`
+	Policies []policyRef      `json:"policies"`
+	// PoliciesUnavailable: association records came back but none could be
+	// read, so an empty Policies means "unknown", not "none applied".
+	PoliciesUnavailable bool              `json:"policies_unavailable,omitempty"`
+	SystemInsights      *deviceInsights   `json:"system_insights,omitempty"`
+	RecentEvents        []json.RawMessage `json:"recent_events"`
+	Warnings            []string          `json:"warnings,omitempty"`
 }
 
 type deviceHeader struct {
@@ -89,6 +92,10 @@ type deviceInsights struct {
 	UptimeSeconds int64                `json:"uptime_seconds,omitempty"`
 	LoggedInUsers []deviceInsightsUser `json:"logged_in_users,omitempty"`
 	Disks         []deviceInsightsDisk `json:"disks,omitempty"`
+	// Set when rows came back but none could be read: the list is unknown,
+	// not empty.
+	LoggedInUsersUnavailable bool `json:"logged_in_users_unavailable,omitempty"`
+	DisksUnavailable         bool `json:"disks_unavailable,omitempty"`
 }
 
 type deviceInsightsUser struct {
@@ -259,6 +266,13 @@ func fetchDeviceViewData(ctx context.Context, args deviceViewArgs) (*deviceViewD
 			addWarning(w)
 		}
 		if len(policyIDs) == 0 {
+			if unreadableAssocs > 0 {
+				// Nothing readable: "No policies applied" would be a
+				// false negative.
+				mu.Lock()
+				data.PoliciesUnavailable = true
+				mu.Unlock()
+			}
 			return
 		}
 
@@ -367,6 +381,7 @@ func fetchDeviceViewData(ctx context.Context, args deviceViewArgs) (*deviceViewD
 			if w := unreadableWarning("logged_in_users", unreadable, len(liu.Data), "the login list is incomplete"); w != "" {
 				addWarning(w)
 			}
+			insights.LoggedInUsersUnavailable = unreadable > 0 && len(insights.LoggedInUsers) == 0
 		}
 
 		di, err := v2.ListAll(ctx, "/systeminsights/disk_info", api.V2ListOptions{
@@ -396,11 +411,13 @@ func fetchDeviceViewData(ctx context.Context, args deviceViewArgs) (*deviceViewD
 			if w := unreadableWarning("disk_info", unreadable, len(di.Data), "the disk list is incomplete"); w != "" {
 				addWarning(w)
 			}
+			insights.DisksUnavailable = unreadable > 0 && len(insights.Disks) == 0
 		}
 
 		// Only set the field if at least one sub-query returned data;
 		// keeps `omitempty` honest in the JSON output.
-		if insights.UptimeSeconds > 0 || len(insights.LoggedInUsers) > 0 || len(insights.Disks) > 0 {
+		if insights.UptimeSeconds > 0 || len(insights.LoggedInUsers) > 0 || len(insights.Disks) > 0 ||
+			insights.LoggedInUsersUnavailable || insights.DisksUnavailable {
 			mu.Lock()
 			data.SystemInsights = insights
 			mu.Unlock()

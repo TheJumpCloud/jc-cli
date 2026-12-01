@@ -207,10 +207,13 @@ func fetchComplianceData(ctx context.Context) (*complianceData, error) {
 			return
 		}
 		admins, unreadable := aggregateAdmins(result.Data)
-		if w := unreadableWarning("admins", unreadable, len(result.Data), "the admin inventory and admin MFA are incomplete"); w != "" {
+		// aggregateAdmins decodes at most complianceListLimit records, so
+		// the warning and the drop are relative to what it attempted.
+		attempted := min(len(result.Data), complianceListLimit)
+		if w := unreadableWarning("admins", unreadable, attempted, "the admin inventory and admin MFA are incomplete"); w != "" {
 			addWarning(w)
 		}
-		if admins.Total > 0 && len(admins.List) == 0 && unreadable > 0 {
+		if unreadable > 0 && unreadable == attempted {
 			return // section unavailable, not zero
 		}
 		mu.Lock()
