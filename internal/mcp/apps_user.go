@@ -45,11 +45,15 @@ type userViewData struct {
 	// "unknown", not "no memberships".
 	GroupsUnavailable bool         `json:"groups_unavailable,omitempty"`
 	SSHKeys           []userSSHKey `json:"ssh_keys"`
-	// SSHKeysUnavailable: key records came back but none could be read,
+	// SSHKeysUnavailable: the fetch failed or no key record could be read,
 	// so an empty SSHKeys means "unknown", not "no keys".
 	SSHKeysUnavailable bool              `json:"ssh_keys_unavailable,omitempty"`
 	RecentEvents       []json.RawMessage `json:"recent_events"`
-	Warnings           []string          `json:"warnings,omitempty"`
+	// RecentEventsUnavailable: the events query failed, so an empty
+	// RecentEvents means "unknown", not "no activity" (which would read as a
+	// dormant account in an access review).
+	RecentEventsUnavailable bool     `json:"recent_events_unavailable,omitempty"`
+	Warnings                []string `json:"warnings,omitempty"`
 }
 
 type userHeader struct {
@@ -260,6 +264,9 @@ func fetchUserViewData(ctx context.Context, args userViewArgs) (*userViewData, e
 		insights, err := newInsightsClientFunc()
 		if err != nil {
 			addWarning(fmt.Sprintf("insights client: %v", err))
+			mu.Lock()
+			data.RecentEventsUnavailable = true
+			mu.Unlock()
 			return
 		}
 		// Filter by the canonical username from the resolved user record —
@@ -281,6 +288,9 @@ func fetchUserViewData(ctx context.Context, args userViewArgs) (*userViewData, e
 		})
 		if err != nil {
 			addWarning(fmt.Sprintf("recent events: %v", err))
+			mu.Lock()
+			data.RecentEventsUnavailable = true
+			mu.Unlock()
 			return
 		}
 		mu.Lock()

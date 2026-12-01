@@ -50,15 +50,18 @@ type deviceViewData struct {
 	Status   deviceStatusSnap `json:"status"`
 	Groups   []usergroups.Ref `json:"groups"`
 	Policies []policyRef      `json:"policies"`
-	// PoliciesUnavailable: association records came back but none could be
-	// read, so an empty Policies means "unknown", not "none applied".
+	// PoliciesUnavailable: the association fetch failed or no association
+	// could be read, so an empty Policies means "unknown", not "none applied".
 	PoliciesUnavailable bool `json:"policies_unavailable,omitempty"`
 	// GroupsUnavailable: the group lookup failed, so an empty Groups means
 	// "unknown", not "no memberships".
 	GroupsUnavailable bool              `json:"groups_unavailable,omitempty"`
 	SystemInsights    *deviceInsights   `json:"system_insights,omitempty"`
 	RecentEvents      []json.RawMessage `json:"recent_events"`
-	Warnings          []string          `json:"warnings,omitempty"`
+	// RecentEventsUnavailable: the events query failed, so an empty
+	// RecentEvents means "unknown", not "no activity".
+	RecentEventsUnavailable bool     `json:"recent_events_unavailable,omitempty"`
+	Warnings                []string `json:"warnings,omitempty"`
 }
 
 type deviceHeader struct {
@@ -100,8 +103,8 @@ type deviceInsights struct {
 	UptimeSeconds int64                `json:"uptime_seconds,omitempty"`
 	LoggedInUsers []deviceInsightsUser `json:"logged_in_users,omitempty"`
 	Disks         []deviceInsightsDisk `json:"disks,omitempty"`
-	// Set when rows came back but none could be read: the list is unknown,
-	// not empty.
+	// Set when the table's fetch failed or no row could be read: the value
+	// is unknown, not empty/zero.
 	LoggedInUsersUnavailable bool `json:"logged_in_users_unavailable,omitempty"`
 	UptimeUnavailable        bool `json:"uptime_unavailable,omitempty"`
 	DisksUnavailable         bool `json:"disks_unavailable,omitempty"`
@@ -452,8 +455,9 @@ func fetchDeviceViewData(ctx context.Context, args deviceViewArgs) (*deviceViewD
 			insights.DisksUnavailable = unreadable > 0 && len(insights.Disks) == 0
 		}
 
-		// Only set the field if at least one sub-query returned data;
-		// keeps `omitempty` honest in the JSON output.
+		// Only set the field if a sub-query returned data or a part of it is
+		// flagged unavailable (fetch failed or unreadable); nil means nothing
+		// was collected, which the page reports as such.
 		if insights.UptimeSeconds > 0 || len(insights.LoggedInUsers) > 0 || len(insights.Disks) > 0 ||
 			insights.LoggedInUsersUnavailable || insights.DisksUnavailable || insights.UptimeUnavailable {
 			mu.Lock()
@@ -466,14 +470,16 @@ func fetchDeviceViewData(ctx context.Context, args deviceViewArgs) (*deviceViewD
 	// Filter shape is a best-effort guess at JumpCloud's event schema —
 	// `system.id` is the canonical field for system-as-resource in
 	// Directory Insights events. If a real-org query returns empty,
-	// the iframe gracefully shows "no recent activity" and the filter
-	// can be tuned in a follow-up without changing the UI contract.
+	// the iframe shows "no recent activity" and the filter can be tuned in
+	// a follow-up without changing the UI contract. A failed query is
+	// flagged RecentEventsUnavailable instead, so it never reads as "none".
 	wg.Add(1)
 	go func() {
 		defer wg.Done()
 		ic, err := newInsightsClientFunc()
 		if err != nil {
 			addWarning(fmt.Sprintf("insights client: %v", err))
+			setUnavailable(func() { data.RecentEventsUnavailable = true })
 			return
 		}
 		now := nowFunc().UTC()
@@ -491,6 +497,7 @@ func fetchDeviceViewData(ctx context.Context, args deviceViewArgs) (*deviceViewD
 		})
 		if err != nil {
 			addWarning(fmt.Sprintf("recent events: %v", err))
+			setUnavailable(func() { data.RecentEventsUnavailable = true })
 			return
 		}
 		mu.Lock()

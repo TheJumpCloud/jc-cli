@@ -277,9 +277,13 @@
     root.appendChild(table);
   }
 
-  function renderEvents(events) {
+  function renderEvents(events, unavailable) {
     var root = document.getElementById("recent-events");
     clear(root);
+    if (unavailable) {
+      root.appendChild(el("div", { className: "empty", textContent: "Unavailable (see warnings)" }));
+      return;
+    }
     if (!events || events.length === 0) {
       root.appendChild(el("div", { className: "empty", textContent: "No recent activity in last 30 days." }));
       return;
@@ -329,7 +333,7 @@
     renderHeader(data.user || {}, data.mfa_enrollment || {});
     renderGroups(data.groups, data.groups_unavailable);
     renderSSHKeys(data.ssh_keys, data.ssh_keys_unavailable);
-    renderEvents(data.recent_events || []);
+    renderEvents(data.recent_events || [], data.recent_events_unavailable);
   }
 
   function showError(msg) {

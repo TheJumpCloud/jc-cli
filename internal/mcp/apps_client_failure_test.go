@@ -157,3 +157,84 @@ func TestFetchComplianceData_AllFetchesFailedIsAnError(t *testing.T) {
 		}
 	}
 }
+
+// failingInsights wraps a stub so every Directory Insights request fails
+// (403: not retried) while the rest of the API answers normally.
+func failingInsights(t *testing.T, inner http.Handler) string {
+	t.Helper()
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasPrefix(r.URL.Path, "/insights/") {
+			w.WriteHeader(403)
+			return
+		}
+		inner.ServeHTTP(w, r)
+	}))
+	t.Cleanup(ts.Close)
+	return ts.URL
+}
+
+func TestFetchUserViewData_RecentEventsFailureFlagged(t *testing.T) {
+	for _, mode := range []string{"client", "query"} {
+		t.Run(mode, func(t *testing.T) {
+			setupToolTest(t)
+			stub := startUserViewServer(t, userFixture(), nil, nil, []map[string]any{}, []map[string]any{})
+			t.Cleanup(stub.Close)
+			url := failingInsights(t, stub.Config.Handler)
+			overrideV1ClientForTest(t, url)
+			overrideV2ClientForTest(t, url)
+			overrideInsightsClientForTest(t, url)
+			if mode == "client" {
+				failInsightsClient(t)
+			}
+			data, err := fetchUserViewData(context.Background(), userViewArgs{User: "alice"})
+			if err != nil {
+				t.Fatalf("fetch: %v", err)
+			}
+			if !data.RecentEventsUnavailable {
+				t.Errorf("recent events must be unavailable; warnings=%v", data.Warnings)
+			}
+		})
+	}
+}
+
+func TestFetchDeviceViewData_RecentEventsFailureFlagged(t *testing.T) {
+	for _, mode := range []string{"client", "query"} {
+		t.Run(mode, func(t *testing.T) {
+			setupToolTest(t)
+			stub := startDeviceViewServer(t, deviceFixture(), nil, nil, []map[string]any{}, []map[string]any{},
+				[]map[string]any{}, []map[string]any{}, []map[string]any{}, []map[string]any{})
+			t.Cleanup(stub.Close)
+			url := failingInsights(t, stub.Config.Handler)
+			overrideV1ClientForTest(t, url)
+			overrideV2ClientForTest(t, url)
+			overrideInsightsClientForTest(t, url)
+			if mode == "client" {
+				failInsightsClient(t)
+			}
+			data, err := fetchDeviceViewData(context.Background(), deviceViewArgs{Device: "alice-mbp"})
+			if err != nil {
+				t.Fatalf("fetch: %v", err)
+			}
+			if !data.RecentEventsUnavailable {
+				t.Errorf("recent events must be unavailable; warnings=%v", data.Warnings)
+			}
+		})
+	}
+}
+
+// A successful, empty events query is "no activity", not unavailable.
+func TestFetchUserViewData_EmptyRecentEventsNotUnavailable(t *testing.T) {
+	setupToolTest(t)
+	stub := startUserViewServer(t, userFixture(), nil, nil, []map[string]any{}, []map[string]any{})
+	t.Cleanup(stub.Close)
+	overrideV1ClientForTest(t, stub.URL)
+	overrideV2ClientForTest(t, stub.URL)
+	overrideInsightsClientForTest(t, stub.URL)
+	data, err := fetchUserViewData(context.Background(), userViewArgs{User: "alice"})
+	if err != nil {
+		t.Fatalf("fetch: %v", err)
+	}
+	if data.RecentEventsUnavailable {
+		t.Error("an empty events result is none, not unavailable")
+	}
+}

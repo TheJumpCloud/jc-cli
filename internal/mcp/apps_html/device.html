@@ -439,9 +439,13 @@
     }
   }
 
-  function renderEvents(events) {
+  function renderEvents(events, unavailable) {
     var root = document.getElementById("recent-events");
     clear(root);
+    if (unavailable) {
+      root.appendChild(el("div", { className: "empty", textContent: "Unavailable (see warnings)" }));
+      return;
+    }
     if (!events || events.length === 0) {
       root.appendChild(el("div", { className: "empty", textContent: "No recent activity in last 30 days." }));
       return;
@@ -485,7 +489,7 @@
     renderGroups(data.groups, data.groups_unavailable);
     renderPolicies(data.policies, data.policies_unavailable);
     renderSystemInsights(data.system_insights);
-    renderEvents(data.recent_events || []);
+    renderEvents(data.recent_events || [], data.recent_events_unavailable);
   }
 
   function showError(msg) {

@@ -575,7 +575,9 @@ func fetchDashboardData(ctx context.Context) (*dashboardData, error) {
 		data.Devices = &deviceStats{OSBreakdown: map[string]int{}, Unavailable: true}
 	}
 	if data.Events == nil {
-		data.Events = &eventStats{}
+		// Every events path sets data.Events today; if a future early return
+		// skips it, the count is unknown, not an available zero.
+		data.Events = &eventStats{Unavailable: true}
 	}
 
 	if warnings := append(errs, decodeWarnings...); len(warnings) > 0 {
