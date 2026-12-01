@@ -240,6 +240,7 @@ func fetchDeviceViewData(ctx context.Context, args deviceViewArgs) (*deviceViewD
 			return
 		}
 		policyIDs := make([]string, 0, len(assocs.Data))
+		unreadableAssocs := 0
 		for _, raw := range assocs.Data {
 			var a struct {
 				To struct {
@@ -247,11 +248,15 @@ func fetchDeviceViewData(ctx context.Context, args deviceViewArgs) (*deviceViewD
 				} `json:"to"`
 			}
 			if err := json.Unmarshal(raw, &a); err != nil {
+				unreadableAssocs++
 				continue
 			}
 			if a.To.ID != "" {
 				policyIDs = append(policyIDs, a.To.ID)
 			}
+		}
+		if w := unreadableWarning("policies", unreadableAssocs, len(assocs.Data), "the policy list is incomplete and a bound policy may be missing"); w != "" {
+			addWarning(w)
 		}
 		if len(policyIDs) == 0 {
 			return
@@ -274,15 +279,20 @@ func fetchDeviceViewData(ctx context.Context, args deviceViewArgs) (*deviceViewD
 			return
 		}
 		nameByID := make(map[string]string, len(all.Data))
+		unreadableNames := 0
 		for _, raw := range all.Data {
 			var p struct {
 				ID   string `json:"id"`
 				Name string `json:"name"`
 			}
 			if err := json.Unmarshal(raw, &p); err != nil {
+				unreadableNames++
 				continue
 			}
 			nameByID[p.ID] = p.Name
+		}
+		if unreadableNames > 0 {
+			addWarning(fmt.Sprintf("policy names: names for %d of %d policies could not be read", unreadableNames, len(all.Data)))
 		}
 		refs := make([]policyRef, 0, len(policyIDs))
 		for _, pid := range policyIDs {
@@ -338,6 +348,7 @@ func fetchDeviceViewData(ctx context.Context, args deviceViewArgs) (*deviceViewD
 		if err != nil {
 			addWarning(fmt.Sprintf("logged_in_users: %v", err))
 		} else {
+			unreadable := 0
 			for _, raw := range liu.Data {
 				var u struct {
 					User string `json:"user"`
@@ -346,11 +357,15 @@ func fetchDeviceViewData(ctx context.Context, args deviceViewArgs) (*deviceViewD
 					Host string `json:"host"`
 				}
 				if err := json.Unmarshal(raw, &u); err != nil {
+					unreadable++
 					continue
 				}
 				insights.LoggedInUsers = append(insights.LoggedInUsers, deviceInsightsUser{
 					User: u.User, Type: u.Type, Time: u.Time, Host: u.Host,
 				})
+			}
+			if w := unreadableWarning("logged_in_users", unreadable, len(liu.Data), "the login list is incomplete"); w != "" {
+				addWarning(w)
 			}
 		}
 
@@ -361,6 +376,7 @@ func fetchDeviceViewData(ctx context.Context, args deviceViewArgs) (*deviceViewD
 		if err != nil {
 			addWarning(fmt.Sprintf("disk_info: %v", err))
 		} else {
+			unreadable := 0
 			for _, raw := range di.Data {
 				var row struct {
 					Name       string `json:"name"`
@@ -369,12 +385,16 @@ func fetchDeviceViewData(ctx context.Context, args deviceViewArgs) (*deviceViewD
 					Free       int64  `json:"free"`
 				}
 				if err := json.Unmarshal(raw, &row); err != nil {
+					unreadable++
 					continue
 				}
 				insights.Disks = append(insights.Disks, deviceInsightsDisk{
 					Name: row.Name, Mountpoint: row.Mountpoint,
 					SizeBytes: row.Size, FreeBytes: row.Free,
 				})
+			}
+			if w := unreadableWarning("disk_info", unreadable, len(di.Data), "the disk list is incomplete"); w != "" {
+				addWarning(w)
 			}
 		}
 

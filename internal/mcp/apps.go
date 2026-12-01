@@ -313,12 +313,18 @@ type userStats struct {
 	Locked        int     `json:"locked"`
 	MFAEnabled    int     `json:"mfa_enabled"`
 	MFAPercentage float64 `json:"mfa_percentage"`
+	// Unreadable counts records that did not decode and are left out of the
+	// numbers above; Unavailable is set when every record failed.
+	Unreadable  int  `json:"unreadable,omitempty"`
+	Unavailable bool `json:"unavailable,omitempty"`
 }
 
 type deviceStats struct {
 	Total        int            `json:"total"`
 	OSBreakdown  map[string]int `json:"os_breakdown"`
 	Connectivity connectivity   `json:"connectivity"`
+	Unreadable   int            `json:"unreadable,omitempty"`
+	Unavailable  bool           `json:"unavailable,omitempty"`
 }
 
 type connectivity struct {
@@ -370,8 +376,11 @@ func fetchDashboardData(ctx context.Context) (*dashboardData, error) {
 			mu.Unlock()
 			return
 		}
-		stats := aggregateUserStats(result.Data)
+		stats, unreadable := aggregateUserStats(result.Data)
 		mu.Lock()
+		if w := unreadableWarning("users", unreadable, len(result.Data), "counts are incomplete"); w != "" {
+			errs = append(errs, w)
+		}
 		data.Users = stats
 		mu.Unlock()
 	}()
@@ -394,8 +403,11 @@ func fetchDashboardData(ctx context.Context) (*dashboardData, error) {
 			mu.Unlock()
 			return
 		}
-		stats := aggregateDeviceStats(result.Data, nowFunc())
+		stats, unreadable := aggregateDeviceStats(result.Data, nowFunc())
 		mu.Lock()
+		if w := unreadableWarning("devices", unreadable, len(result.Data), "counts are incomplete"); w != "" {
+			errs = append(errs, w)
+		}
 		data.Devices = stats
 		mu.Unlock()
 	}()
@@ -535,8 +547,9 @@ func fetchDashboardData(ctx context.Context) (*dashboardData, error) {
 
 // aggregateUserStats computes user status and MFA counts from raw JSON.
 // Mirrors internal/tui/screen/dashboard.go:aggregateUsers.
-func aggregateUserStats(data []json.RawMessage) *userStats {
+func aggregateUserStats(data []json.RawMessage) (*userStats, int) {
 	s := &userStats{}
+	unreadable := 0
 	for _, raw := range data {
 		var u struct {
 			Activated     bool `json:"activated"`
@@ -545,6 +558,7 @@ func aggregateUserStats(data []json.RawMessage) *userStats {
 			TOTPEnabled   bool `json:"totp_enabled"`
 		}
 		if err := json.Unmarshal(raw, &u); err != nil {
+			unreadable++
 			continue
 		}
 		s.Total++
@@ -563,21 +577,38 @@ func aggregateUserStats(data []json.RawMessage) *userStats {
 	if s.Total > 0 {
 		s.MFAPercentage = float64(s.MFAEnabled) / float64(s.Total) * 100
 	}
-	return s
+	s.Unreadable = unreadable
+	s.Unavailable = unreadable > 0 && unreadable == len(data)
+	return s, unreadable
+}
+
+// unreadableWarning words the warning for a section with records that did
+// not decode; "" when none failed. Absent data is not evidence: the section
+// must not be presented as complete.
+func unreadableWarning(section string, unreadable, total int, consequence string) string {
+	if unreadable == 0 {
+		return ""
+	}
+	if unreadable == total {
+		return fmt.Sprintf("%s: all %d records could not be read; section unavailable", section, total)
+	}
+	return fmt.Sprintf("%s: %d of %d records could not be read; %s", section, unreadable, total, consequence)
 }
 
 // aggregateDeviceStats computes OS distribution and connectivity buckets.
 // Mirrors internal/tui/screen/dashboard.go:aggregateDevices.
-func aggregateDeviceStats(data []json.RawMessage, now time.Time) *deviceStats {
+func aggregateDeviceStats(data []json.RawMessage, now time.Time) (*deviceStats, int) {
 	s := &deviceStats{
 		OSBreakdown: make(map[string]int),
 	}
+	unreadable := 0
 	for _, raw := range data {
 		var dev struct {
 			OS          string `json:"os"`
 			LastContact string `json:"lastContact"`
 		}
 		if err := json.Unmarshal(raw, &dev); err != nil {
+			unreadable++
 			continue
 		}
 		s.Total++
@@ -606,5 +637,7 @@ func aggregateDeviceStats(data []json.RawMessage, now time.Time) *deviceStats {
 		}
 		s.Connectivity.Offline++
 	}
-	return s
+	s.Unreadable = unreadable
+	s.Unavailable = unreadable > 0 && unreadable == len(data)
+	return s, unreadable
 }

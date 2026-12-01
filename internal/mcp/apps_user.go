@@ -207,6 +207,7 @@ func fetchUserViewData(ctx context.Context, args userViewArgs) (*userViewData, e
 			return
 		}
 		keys := make([]userSSHKey, 0, len(result.Data))
+		unreadable := 0
 		for _, raw := range result.Data {
 			var k struct {
 				ID         string `json:"id"`
@@ -215,12 +216,16 @@ func fetchUserViewData(ctx context.Context, args userViewArgs) (*userViewData, e
 				CreateDate string `json:"create_date"`
 			}
 			if err := json.Unmarshal(raw, &k); err != nil {
+				unreadable++
 				continue
 			}
 			keys = append(keys, userSSHKey{
 				ID: k.ID, Name: k.Name, CreatedDate: k.CreateDate,
 				PublicKeyPreview: previewSSHKey(k.PublicKey),
 			})
+		}
+		if w := unreadableWarning("ssh keys", unreadable, len(result.Data), "the key list is incomplete"); w != "" {
+			addWarning(w)
 		}
 		sort.Slice(keys, func(i, j int) bool { return keys[i].Name < keys[j].Name })
 		mu.Lock()
