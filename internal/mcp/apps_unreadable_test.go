@@ -775,7 +775,7 @@ func TestFetchDeviceViewData_PolicyCatalogFailureFlagsNames(t *testing.T) {
 	inner := stub.Config.Handler
 	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/api/v2/policies" {
-			w.WriteHeader(500) // the whole catalog fetch fails
+			w.WriteHeader(403) // the whole catalog fetch fails (a 5xx would be retried)
 			return
 		}
 		inner.ServeHTTP(w, r)

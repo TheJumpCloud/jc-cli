@@ -72,7 +72,8 @@ type deviceHeader struct {
 
 type deviceStatusSnap struct {
 	Active bool `json:"active"`
-	// Connectivity bucket: online (<1h), recent (<24h), stale (<7d), offline.
+	// Connectivity bucket: online (<1h), recent (<24h), stale (<7d), offline,
+	// or unknown when lastContact is present but does not parse.
 	// Mirrors aggregateDeviceStats in apps.go so the dashboard and
 	// device_view agree on what "online" means.
 	Connectivity string `json:"connectivity"`
@@ -490,7 +491,9 @@ func fetchDeviceViewData(ctx context.Context, args deviceViewArgs) (*deviceViewD
 }
 
 // connectivityBucket maps a device's last-contact timestamp to one of
-// the four buckets the dashboard already uses. Centralized here (rather
+// the four buckets the dashboard already uses, or "unknown" when the
+// timestamp is present but unparsable (the dashboard counts those in
+// BadLastContact). Centralized here (rather
 // than reaching into apps.go) so the function stays self-contained and
 // the buckets can drift independently if device_view ever wants
 // different thresholds.
@@ -525,7 +528,7 @@ func (s *Server) registerDeviceView() {
 		Description: "Show an interactive JumpCloud device inventory view: header (hostname, OS+version, serial, last contact, agent version), " +
 			"TIMESTAMP PRECISION: created here comes from GET /systems/{id}, which returns whole seconds (2024-05-14T03:31:31.000Z). devices_search returns the SAME field on the SAME device with milliseconds (…31.286Z) — a JumpCloud inconsistency between two of its own endpoints, not a truncation by jc, verified by comparing both raw responses. Do not correlate this value against Directory Insights events, which carry millisecond precision; use devices_search when exact ordering matters. " +
 			"Field names here are snake_case: this is a jc-shaped projection, not an API passthrough. The passthrough tools (devices_search, users_get, users_search) return JumpCloud's own camelCase (displayName, serialNumber, lastContact) for the same facts. That split is deliberate — camelCase means the API said it, snake_case means jc composed it — but it does mean the same fact is spelled two ways depending on which tool you asked. " +
-			"status badges (online/stale/offline, FDE, MDM), group memberships, applied policies, a system-insights snapshot " +
+			"status badges (online/recent/stale/offline, or unknown when the last-contact time can't be read; FDE, MDM), group memberships, applied policies, a system-insights snapshot " +
 			"(uptime, logged-in users, disks), and recent Directory Insights events for the device. " +
 			"Required input: device (hostname, displayName, or 24-char hex ID). " +
 			"Renders as a rich inventory panel in MCP App-capable hosts; returns the same data as JSON when rendering isn't supported.",
