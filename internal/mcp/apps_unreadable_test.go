@@ -734,3 +734,61 @@ func TestAggregateDeviceStats_BadLastContact(t *testing.T) {
 		t.Errorf("warnings = %v", data.Warnings)
 	}
 }
+
+func TestConnectivityBucket_UnparsableIsUnknown(t *testing.T) {
+	now := time.Date(2026, 3, 31, 12, 0, 0, 0, time.UTC)
+	if got := connectivityBucket("last tuesday", now); got != "unknown" {
+		t.Errorf("unparsable = %q, want unknown", got)
+	}
+	if got := connectivityBucket("", now); got != "offline" {
+		t.Errorf("empty = %q, want offline", got)
+	}
+}
+
+func TestFetchDeviceViewData_UnparsableLastContactWarns(t *testing.T) {
+	setupToolTest(t)
+	device := map[string]any{"_id": "bb11cc22dd33ee44ff550001", "hostname": "alice-mbp", "os": "Mac OS X", "lastContact": "last tuesday"}
+	ts := startDeviceViewServer(t, device, nil, nil, []map[string]any{}, []map[string]any{},
+		[]map[string]any{}, []map[string]any{}, []map[string]any{}, []map[string]any{})
+	t.Cleanup(ts.Close)
+	overrideV1ClientForTest(t, ts.URL)
+	overrideV2ClientForTest(t, ts.URL)
+	overrideInsightsClientForTest(t, ts.URL)
+	data, err := fetchDeviceViewData(context.Background(), deviceViewArgs{Device: "alice-mbp"})
+	if err != nil {
+		t.Fatalf("fetch: %v", err)
+	}
+	if data.Status.Connectivity != "unknown" || !hasWarning(data.Warnings, "status:", "could not be parsed") {
+		t.Errorf("connectivity=%q warnings=%v", data.Status.Connectivity, data.Warnings)
+	}
+}
+
+// Review 4: when the whole /policies catalog fetch fails, names are unknown.
+func TestFetchDeviceViewData_PolicyCatalogFailureFlagsNames(t *testing.T) {
+	setupToolTest(t)
+	device := map[string]any{"_id": "bb11cc22dd33ee44ff550001", "hostname": "alice-mbp", "os": "Mac OS X"}
+	stub := startDeviceViewServer(t, device, nil, nil,
+		[]map[string]any{{"to": map[string]any{"type": "policy", "id": "pol-a"}}},
+		[]map[string]any{},
+		[]map[string]any{}, []map[string]any{}, []map[string]any{}, []map[string]any{})
+	t.Cleanup(stub.Close)
+	inner := stub.Config.Handler
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/v2/policies" {
+			w.WriteHeader(500) // the whole catalog fetch fails
+			return
+		}
+		inner.ServeHTTP(w, r)
+	}))
+	t.Cleanup(ts.Close)
+	overrideV1ClientForTest(t, ts.URL)
+	overrideV2ClientForTest(t, ts.URL)
+	overrideInsightsClientForTest(t, ts.URL)
+	data, err := fetchDeviceViewData(context.Background(), deviceViewArgs{Device: "alice-mbp"})
+	if err != nil {
+		t.Fatalf("fetch: %v", err)
+	}
+	if len(data.Policies) != 1 || !data.Policies[0].NameUnavailable {
+		t.Errorf("policies = %+v warnings = %v", data.Policies, data.Warnings)
+	}
+}

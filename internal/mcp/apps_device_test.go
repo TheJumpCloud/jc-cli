@@ -103,7 +103,7 @@ func TestConnectivityBucket(t *testing.T) {
 		{"stale <7d", now.Add(-3 * 24 * time.Hour).Format(time.RFC3339), "stale"},
 		{"offline >=7d", now.Add(-30 * 24 * time.Hour).Format(time.RFC3339), "offline"},
 		{"empty string", "", "offline"},
-		{"bad timestamp", "not a timestamp", "offline"},
+		{"bad timestamp", "not a timestamp", "unknown"}, // drift, not evidence of offline
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {

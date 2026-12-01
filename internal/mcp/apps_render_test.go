@@ -38,13 +38,14 @@ const inlineHidden = new Set();
 const markup = src.replace(/<script>[\s\S]*?<\/script>/g, '').replace(/<style>[\s\S]*?<\/style>/g, '');
 const voidTags = new Set(['br', 'hr', 'img', 'input', 'meta', 'link', 'source', 'wbr', 'col', 'area', 'base', 'embed', 'param', 'track']);
 const stack = [];
-for (const m of markup.matchAll(/<(\/?)([a-zA-Z][\w-]*)([^>]*?)(\/?)>/g)) {
+// attribute values may contain '>' when quoted
+for (const m of markup.matchAll(/<(\/?)([a-zA-Z][\w-]*)((?:[^>"']|"[^"]*"|'[^']*')*?)(\/?)>/g)) {
   const [, close, tag, attrs, selfClose] = m;
   if (close) {
     for (let i = stack.length - 1; i >= 0; i--) if (stack[i].tag === tag) { stack.length = i; break; }
     continue;
   }
-  const idm = attrs.match(/\bid="([^"]+)"/);
+  const idm = attrs.match(/(?:^|\s)id="([^"]+)"/); // not data-id=
   if (idm) {
     ancestors[idm[1]] = stack.filter((e) => e.id).map((e) => e.id);
     if (/style="[^"]*display:\s*none/.test(attrs)) inlineHidden.add(idm[1]);
@@ -315,4 +316,24 @@ func TestAppsRender_ReviewThree(t *testing.T) {
 			"1 device records could not be read; connectivity is incomplete.",
 			"1 devices have a last-contact time that could not be parsed")
 	})
+}
+
+// Review 4: device view, an unparsable last-contact time is "unknown", not a
+// confident red "Offline"; a failed policy catalog leaves names unknown.
+func TestAppsRender_DeviceConnectivityUnknown(t *testing.T) {
+	r := renderApp(t, deviceHTML, map[string]any{
+		"device":   map[string]any{"id": "d1", "hostname": "h"},
+		"status":   map[string]any{"connectivity": "unknown"},
+		"policies": []any{map[string]any{"id": "p1", "name_unavailable": true}},
+	})
+	found := false
+	for _, s := range r {
+		if strings.Contains(s.Text, "Connectivity unknown") {
+			found = true
+		}
+	}
+	if !found {
+		t.Errorf("unknown connectivity must render as such, got %+v", r)
+	}
+	mustShow(t, r, "policies", "(name could not be read)")
 }

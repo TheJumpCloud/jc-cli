@@ -281,7 +281,8 @@
       online:  "Online",
       recent:  "Recent",
       stale:   "Stale",
-      offline: "Offline"
+      offline: "Offline",
+      unknown: "Connectivity unknown"
     }[status && status.connectivity] || "Offline";
     badgesEl.appendChild(el("span", {
       className: "badge " + (status && status.connectivity ? status.connectivity : "offline"),

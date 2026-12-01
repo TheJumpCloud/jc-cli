@@ -188,6 +188,9 @@ func fetchDeviceViewData(ctx context.Context, args deviceViewArgs) (*deviceViewD
 		warnings = append(warnings, msg)
 		mu.Unlock()
 	}
+	if connectivity == "unknown" {
+		addWarning("status: the device's last-contact time could not be parsed; connectivity is unknown")
+	}
 
 	data.Device = deviceHeader{
 		ID:           d.ID,
@@ -289,7 +292,7 @@ func fetchDeviceViewData(ctx context.Context, args deviceViewArgs) (*deviceViewD
 			// count and IDs even though the names are missing.
 			refs := make([]policyRef, 0, len(policyIDs))
 			for _, pid := range policyIDs {
-				refs = append(refs, policyRef{ID: pid})
+				refs = append(refs, policyRef{ID: pid, NameUnavailable: true})
 			}
 			addWarning(fmt.Sprintf("policy names: %v", err))
 			mu.Lock()
@@ -497,7 +500,8 @@ func connectivityBucket(lastContact string, now time.Time) string {
 	}
 	t, err := time.Parse(time.RFC3339, lastContact)
 	if err != nil {
-		return "offline"
+		// Present but unparsable is drift, not evidence of "offline".
+		return "unknown"
 	}
 	age := now.Sub(t)
 	switch {

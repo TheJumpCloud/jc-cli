@@ -616,7 +616,9 @@ func unreadableWarning(section string, unreadable, total int, consequence string
 }
 
 // aggregateDeviceStats computes OS distribution and connectivity buckets.
-// Mirrors internal/tui/screen/dashboard.go:aggregateDevices.
+// Like internal/tui/screen/dashboard.go:aggregateDevices, except that a
+// present but unparsable lastContact is counted in BadLastContact here
+// instead of as Offline (the TUI still counts it Offline; JCCLI-12).
 func aggregateDeviceStats(data []json.RawMessage, now time.Time) (*deviceStats, int) {
 	s := &deviceStats{
 		OSBreakdown: make(map[string]int),
