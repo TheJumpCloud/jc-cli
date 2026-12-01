@@ -51,6 +51,7 @@
   .badge.recent   { background: rgba(59,130,246,0.15); color: var(--blue); }
   .badge.stale    { background: rgba(234,179,8,0.15);  color: var(--yellow); }
   .badge.offline  { background: rgba(239,68,68,0.15);  color: var(--red); }
+  .badge.unknown  { background: rgba(139,143,163,0.15); color: var(--text-muted); }
   .badge.fde-on   { background: rgba(99,102,241,0.15); color: var(--accent-light); }
   .badge.fde-off  { background: rgba(239,68,68,0.15);  color: var(--red); }
   .badge.mdm-on   { background: rgba(99,102,241,0.15); color: var(--accent-light); }
@@ -281,7 +282,8 @@
       online:  "Online",
       recent:  "Recent",
       stale:   "Stale",
-      offline: "Offline"
+      offline: "Offline",
+      unknown: "Connectivity unknown"
     }[status && status.connectivity] || "Offline";
     badgesEl.appendChild(el("span", {
       className: "badge " + (status && status.connectivity ? status.connectivity : "offline"),
@@ -333,9 +335,13 @@
     });
   }
 
-  function renderPolicies(policies) {
+  function renderPolicies(policies, unavailable) {
     var root = document.getElementById("policies");
     clear(root);
+    if (unavailable) {
+      root.appendChild(el("div", { className: "empty", textContent: "Unavailable: policy records could not be read." }));
+      return;
+    }
     if (!policies || policies.length === 0) {
       root.appendChild(el("div", { className: "empty", textContent: "No policies applied." }));
       return;
@@ -349,7 +355,7 @@
     var tbody = el("tbody");
     policies.forEach(function(p){
       tbody.appendChild(el("tr", null, [
-        el("td", { textContent: p.name || "(unnamed)" }),
+        el("td", { textContent: p.name || (p.name_unavailable ? "(name could not be read)" : "(unnamed)") }),
         el("td", { className: "mono", textContent: p.id || "" })
       ]));
     });
@@ -369,10 +375,13 @@
     // Uptime + logged-in users in a compact key-value block.
     var kv = el("dl", { className: "kv" });
     kv.appendChild(el("dt", { textContent: "Uptime" }));
-    kv.appendChild(el("dd", { textContent: fmtUptime(insights.uptime_seconds) }));
+    kv.appendChild(el("dd", { textContent: insights.uptime_unavailable
+      ? "Unavailable: record could not be read" : fmtUptime(insights.uptime_seconds) }));
     var liu = insights.logged_in_users || [];
     kv.appendChild(el("dt", { textContent: "Sessions" }));
-    if (liu.length === 0) {
+    if (insights.logged_in_users_unavailable) {
+      kv.appendChild(el("dd", { textContent: "Unavailable: records could not be read" }));
+    } else if (liu.length === 0) {
       kv.appendChild(el("dd", { textContent: "—" }));
     } else {
       // Show first 3 users; let the count overflow into "+N more".
@@ -384,7 +393,12 @@
 
     // Disks: one row per filesystem with a usage bar.
     var disks = insights.disks || [];
-    if (disks.length > 0) {
+    if (insights.disks_unavailable) {
+      var unavailHeader = el("h3", { textContent: "Disks" });
+      unavailHeader.style.marginTop = "12px";
+      root.appendChild(unavailHeader);
+      root.appendChild(el("div", { className: "empty", textContent: "Unavailable: disk records could not be read." }));
+    } else if (disks.length > 0) {
       var disksHeader = el("h3", { textContent: "Disks" });
       disksHeader.style.marginTop = "12px";
       root.appendChild(disksHeader);
@@ -457,7 +471,7 @@
     var warn = document.getElementById("warnings");
     if (data.warnings && data.warnings.length) {
       warn.textContent = data.warnings.join(" ");
-      warn.style.display = "";
+      warn.style.display = "block"; // CSS hides #warnings; "" would keep it hidden
     } else {
       warn.style.display = "none";
     }
@@ -465,7 +479,7 @@
     renderHeader(data.device || {}, data.status || {});
     renderDetails(data.device || {});
     renderGroups(data.groups);
-    renderPolicies(data.policies);
+    renderPolicies(data.policies, data.policies_unavailable);
     renderSystemInsights(data.system_insights);
     renderEvents(data.recent_events || []);
   }
@@ -474,7 +488,7 @@
     document.getElementById("loading").style.display = "none";
     var e = document.getElementById("error");
     e.textContent = msg;
-    e.style.display = "";
+    e.style.display = "block"; // CSS hides #error; "" would keep it hidden
   }
 
   // Identifier carries through refresh — captured from the first payload's

@@ -65,6 +65,9 @@ type insightsViewData struct {
 	TopUsers   []insightsUserCnt `json:"top_users"`
 	Preview    []json.RawMessage `json:"preview"`
 	Warnings   []string          `json:"warnings,omitempty"`
+	// EventsUnavailable: events came back but none could be read or placed
+	// in time, so empty bins mean "unknown", not "no events".
+	EventsUnavailable bool `json:"events_unavailable,omitempty"`
 }
 
 // insightsBin is one time bucket with a per-event-type count.
@@ -297,6 +300,7 @@ func fetchInsightsViewData(ctx context.Context, args insightsViewArgs) (*insight
 	// Tally events into bins, track event types and top users, collect preview.
 	eventTypeSet := map[string]struct{}{}
 	userCounts := map[string]int{}
+	unreadable, badTimestamp, tallied := 0, 0, 0
 
 	for i, raw := range events {
 		var evt struct {
@@ -307,11 +311,18 @@ func fetchInsightsViewData(ctx context.Context, args insightsViewArgs) (*insight
 			} `json:"initiated_by"`
 		}
 		if err := json.Unmarshal(raw, &evt); err != nil {
+			unreadable++
 			continue
 		}
 
+		// An empty timestamp is a normal skip; a present one that does not
+		// parse is drift and is counted.
+		if evt.Timestamp == "" {
+			continue
+		}
 		evtTime, err := time.Parse(time.RFC3339, evt.Timestamp)
 		if err != nil {
+			badTimestamp++
 			continue
 		}
 
@@ -320,6 +331,7 @@ func fetchInsightsViewData(ctx context.Context, args insightsViewArgs) (*insight
 		}
 		eventTypeSet[evt.EventType] = struct{}{}
 
+		tallied++
 		key := evtTime.UTC().Truncate(bucket).Format(time.RFC3339)
 		if b, ok := binIndex[key]; ok {
 			b.Counts[evt.EventType]++
@@ -333,6 +345,16 @@ func fetchInsightsViewData(ctx context.Context, args insightsViewArgs) (*insight
 			data.Preview = append(data.Preview, raw)
 		}
 	}
+
+	if unreadable > 0 {
+		data.Warnings = append(data.Warnings,
+			fmt.Sprintf("events: %d of %d events could not be read; the chart and counts are incomplete", unreadable, len(events)))
+	}
+	if badTimestamp > 0 {
+		data.Warnings = append(data.Warnings,
+			fmt.Sprintf("events: %d of %d events have a timestamp that could not be parsed; the chart and counts are incomplete", badTimestamp, len(events)))
+	}
+	data.EventsUnavailable = unreadable+badTimestamp > 0 && tallied == 0
 
 	// Sort event types for stable rendering (legend order).
 	data.EventTypes = make([]string, 0, len(eventTypeSet))

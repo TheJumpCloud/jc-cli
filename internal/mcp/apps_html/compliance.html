@@ -237,6 +237,7 @@
     if (!mfa) {
       summary.appendChild(el("div", { className: "empty",
         textContent: "MFA data not available." }));
+      clear(document.getElementById("mfa-without")); // drop a previous render
       return;
     }
     var pct = mfa.percentage || 0;
@@ -250,12 +251,18 @@
     fill.style.width = Math.max(0, Math.min(100, pct)) + "%";
     bar.appendChild(fill);
     summary.appendChild(bar);
+    if (mfa.unreadable) {
+      summary.appendChild(el("div", { className: "sub-line",
+        textContent: mfa.unreadable + " user records could not be read; these figures are incomplete." }));
+    }
 
     var without = document.getElementById("mfa-without");
     clear(without);
     var list = mfa.without_mfa || [];
     if (list.length === 0) {
-      without.appendChild(el("div", { className: "empty", textContent: "All active users have MFA enrolled." }));
+      without.appendChild(el("div", { className: "empty", textContent: mfa.unreadable
+        ? "No readable active user is missing MFA; " + mfa.unreadable + " user records could not be read."
+        : "All active users have MFA enrolled." }));
       return;
     }
     var table = el("table", null, [
@@ -286,6 +293,8 @@
     if (!fde) {
       summary.appendChild(el("div", { className: "empty",
         textContent: "Device encryption data not available." }));
+      clear(document.getElementById("fde-by-os")); // drop a previous render
+      clear(document.getElementById("fde-unencrypted"));
       return;
     }
     var pct = fde.percentage || 0;
@@ -299,6 +308,10 @@
     fill.style.width = Math.max(0, Math.min(100, pct)) + "%";
     bar.appendChild(fill);
     summary.appendChild(bar);
+    if (fde.unreadable) {
+      summary.appendChild(el("div", { className: "sub-line",
+        textContent: fde.unreadable + " device records could not be read; coverage is incomplete." }));
+    }
 
     var byOSEl = document.getElementById("fde-by-os");
     clear(byOSEl);
@@ -357,11 +370,13 @@
     if (!pwd) {
       summary.appendChild(el("div", { className: "empty",
         textContent: "Password data not available." }));
+      clear(document.getElementById("password-histogram")); // drop a previous render
       return;
     }
     var nodataNote = pwd.no_data > 0
       ? " · " + pwd.no_data + " without recorded date"
       : "";
+    if (pwd.unreadable) nodataNote += " · " + pwd.unreadable + " user records could not be read";
     summary.appendChild(el("div", { className: "sub-line",
       textContent: pwd.total + " users with a recorded password date" + nodataNote }));
 
@@ -381,12 +396,17 @@
     if (!admins) {
       summary.appendChild(el("div", { className: "empty",
         textContent: "Admin data not available." }));
+      clear(document.getElementById("admin-list")); // drop a previous render
       return;
     }
     summary.appendChild(el("div", { className: "big-number" }, [
       String(admins.total),
       el("span", { className: "unit", textContent: " admins" })
     ]));
+    if (admins.unreadable) {
+      summary.appendChild(el("div", { className: "sub-line",
+        textContent: admins.unreadable + " admin records could not be read and are missing from the list." }));
+    }
 
     var list = document.getElementById("admin-list");
     clear(list);

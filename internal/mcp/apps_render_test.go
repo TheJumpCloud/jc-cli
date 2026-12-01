@@ -1,0 +1,339 @@
+package mcp
+
+import (
+	"encoding/json"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+// The MCP App pages are checked by running their real page script against a
+// minimal DOM in node: what a section SHOWS (its text, and whether CSS
+// leaves it visible) when records are unreadable or a fetch failed. Asserting
+// on view data alone missed that #warnings stayed hidden on three pages, and
+// that pages printed "none" or 0 next to an "unavailable" warning.
+const appRenderHarness = `
+const fs = require('fs');
+const [html, dataFile] = process.argv.slice(2);
+const src = fs.readFileSync(html, 'utf8');
+const scripts = [...src.matchAll(/<script>([\s\S]*?)<\/script>/g)].map((m) => m[1]);
+const page = scripts[scripts.length - 1];
+const style = (src.match(/<style>([\s\S]*?)<\/style>/) || [, ''])[1];
+// ids a stylesheet rule hides (also inside grouped selectors) until script
+// sets display explicitly
+const cssHidden = new Set();
+for (const m of style.matchAll(/([^{}]+)\{([^}]*)\}/g)) {
+  if (!/display:\s*none/.test(m[2])) continue;
+  for (const sel of m[1].split(',')) {
+    const id = sel.trim().match(/^#([\w-]+)$/);
+    if (id) cssHidden.add(id[1]);
+  }
+}
+// The static markup: each id's ancestor ids, and ids hidden by an inline
+// style="display:none", so a hidden container hides everything inside it.
+const ancestors = {};
+const inlineHidden = new Set();
+const markup = src.replace(/<script>[\s\S]*?<\/script>/g, '').replace(/<style>[\s\S]*?<\/style>/g, '');
+const voidTags = new Set(['br', 'hr', 'img', 'input', 'meta', 'link', 'source', 'wbr', 'col', 'area', 'base', 'embed', 'param', 'track']);
+const stack = [];
+// attribute values may contain '>' when quoted
+for (const m of markup.matchAll(/<(\/?)([a-zA-Z][\w-]*)((?:[^>"']|"[^"]*"|'[^']*')*?)(\/?)>/g)) {
+  const [, close, tag, attrs, selfClose] = m;
+  if (close) {
+    for (let i = stack.length - 1; i >= 0; i--) if (stack[i].tag === tag) { stack.length = i; break; }
+    continue;
+  }
+  const idm = attrs.match(/(?:^|\s)id="([^"]+)"/); // not data-id=
+  if (idm) {
+    ancestors[idm[1]] = stack.filter((e) => e.id).map((e) => e.id);
+    if (/style="[^"]*display:\s*none/.test(attrs)) inlineHidden.add(idm[1]);
+  }
+  if (!voidTags.has(tag.toLowerCase()) && !selfClose) stack.push({ tag, id: idm ? idm[1] : null });
+}
+
+class Node {
+  constructor(tag, id) { this.tag = tag; this.id = id || ''; this.children = []; this.parent = null;
+    this._text = ''; this.style = {}; this.className = ''; this.title = ''; this.value = '';
+    this.classList = { add() {}, remove() {}, toggle() {}, contains() { return false; } }; }
+  appendChild(c) { if (typeof c === 'string') c = document.createTextNode(c); c.parent = this; this.children.push(c); return c; }
+  removeChild(c) { this.children = this.children.filter((x) => x !== c); return c; }
+  get firstChild() { return this.children[0] || null; }
+  get textContent() { return this._text + this.children.map((c) => c.textContent).join(' '); }
+  set textContent(v) { this.children = []; this._text = String(v); }
+  set innerHTML(v) { this.children = []; this._text = ''; }
+  addEventListener(ev, fn) { (this.on = this.on || {})[ev] = fn; } setAttribute() {} removeAttribute() {} querySelectorAll() { return []; }
+  querySelector() { return null; } getContext() { return null; }
+}
+global.Node = Node; // pages check c instanceof Node
+const byId = {};
+global.document = {
+  getElementById(id) { return byId[id] || (byId[id] = new Node('div', id)); },
+  createElement(t) { return new Node(t); },
+  createTextNode(t) { const n = new Node('#text'); n._text = String(t); return n; },
+  createDocumentFragment() { return new Node('#fragment'); },
+  addEventListener() {}, body: new Node('body'), documentElement: new Node('html'),
+  querySelectorAll() { return []; }, querySelector() { return null; },
+};
+global.window = global; global.addEventListener = () => {};
+global.FormData = class { forEach() {} };
+global.requestAnimationFrame = (f) => setTimeout(f, 0);
+global.matchMedia = () => ({ matches: false, addEventListener() {} });
+let onResult = null;
+// The data file is a list of payloads: the first arrives as the tool result,
+// each later one is what Refresh fetches.
+const payloads = JSON.parse(fs.readFileSync(dataFile, 'utf8'));
+let next = 1;
+global.jcApp = {
+  ready() {}, onToolResult(cb) { onResult = cb; }, onToolCancelled() {}, onToolInput() {},
+  parseToolResult(p) { return p; }, callTool() { return Promise.resolve(payloads[next++]); },
+  openLink() {}, sendMessage() {}, onThemeChange() {},
+};
+(async () => {
+new Function(page)();
+onResult(payloads[0]);
+for (let i = 1; i < payloads.length; i++) {
+  document.getElementById('refresh-btn').on.click({ preventDefault() {} });
+  await new Promise((res) => setTimeout(res, 0));
+}
+// selfVisible: the element's own display, given the inline style it started
+// with (untouched by script), what script set, and the stylesheet.
+const selfVisible = (id) => {
+  const n = byId[id];
+  const d = n ? n.style.display : undefined;
+  if (d === undefined) return !cssHidden.has(id) && !inlineHidden.has(id);
+  if (d === 'none') return false;
+  if (d === '') return !cssHidden.has(id); // clearing the inline style leaves the CSS rule
+  return true;
+};
+const visible = (id) => selfVisible(id) && (ancestors[id] || []).every(selfVisible);
+const out = {};
+for (const id of new Set([...Object.keys(byId), ...Object.keys(ancestors)])) {
+  out[id] = { visible: visible(id), text: byId[id] ? byId[id].textContent.replace(/\s+/g, ' ').trim() : '' };
+}
+console.log(JSON.stringify(out));
+})().catch((e) => { console.error(e); process.exit(1); });
+`
+
+type renderedSection struct {
+	Visible bool   `json:"visible"`
+	Text    string `json:"text"`
+}
+
+// renderApp runs page's script with data delivered as the tool result and
+// returns every element the script touched by id.
+func renderApp(t *testing.T, page string, data ...any) map[string]renderedSection {
+	t.Helper()
+	node, err := exec.LookPath("node")
+	if err != nil {
+		if os.Getenv("CI") != "" {
+			t.Fatal("node not on PATH in CI; the MCP App render tests need it")
+		}
+		t.Skip("node not on PATH; the MCP App pages are rendered where node exists (CI has it)")
+	}
+	dir := t.TempDir()
+	write := func(name, s string) string {
+		p := filepath.Join(dir, name)
+		if err := os.WriteFile(p, []byte(s), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return p
+	}
+	raw, err := json.Marshal(data) // a list of payloads; see the harness
+	if err != nil {
+		t.Fatal(err)
+	}
+	out, err := exec.Command(node, write("h.js", appRenderHarness), write("p.html", page), write("d.json", string(raw))).CombinedOutput()
+	if err != nil {
+		t.Fatalf("render harness failed: %v\n%s", err, out)
+	}
+	var got map[string]renderedSection
+	if err := json.Unmarshal(out, &got); err != nil {
+		t.Fatalf("harness output: %v\n%s", err, out)
+	}
+	return got
+}
+
+func mustShow(t *testing.T, r map[string]renderedSection, id string, parts ...string) {
+	t.Helper()
+	if e, ok := r["error"]; ok && e.Visible {
+		t.Errorf("page shows an error: %q", e.Text)
+	}
+	s, ok := r[id]
+	if !ok || !s.Visible {
+		t.Errorf("#%s is not visible (%+v)", id, s)
+		return
+	}
+	for _, p := range parts {
+		if !strings.Contains(s.Text, p) {
+			t.Errorf("#%s shows %q, want it to contain %q", id, s.Text, p)
+		}
+	}
+}
+
+func mustNotShow(t *testing.T, r map[string]renderedSection, id string, parts ...string) {
+	t.Helper()
+	for _, p := range parts {
+		if strings.Contains(r[id].Text, p) {
+			t.Errorf("#%s shows %q, must not contain %q", id, r[id].Text, p)
+		}
+	}
+}
+
+func TestAppsRender_WarningsAreVisible(t *testing.T) {
+	cases := map[string]struct {
+		page string
+		data map[string]any
+	}{
+		"dashboard":  {dashboardHTML, map[string]any{"users": map[string]any{"total": 1}, "devices": map[string]any{"total": 1}, "warnings": []string{"W-dash"}}},
+		"compliance": {complianceHTML, map[string]any{"warnings": []string{"W-comp"}, "mfa": map[string]any{"total": 1, "enrolled": 1, "percentage": 100}}},
+		"device":     {deviceHTML, map[string]any{"device": map[string]any{"id": "d1", "hostname": "h"}, "warnings": []string{"W-dev"}}},
+		"user":       {userHTML, map[string]any{"user": map[string]any{"id": "u1", "username": "alice"}, "warnings": []string{"W-user"}}},
+		"insights":   {insightsHTML, map[string]any{"bins": []any{}, "warnings": []string{"W-ins"}}},
+	}
+	for name, c := range cases {
+		t.Run(name, func(t *testing.T) {
+			r := renderApp(t, c.page, c.data)
+			mustShow(t, r, "warnings", c.data["warnings"].([]string)[0])
+		})
+	}
+}
+
+func TestAppsRender_UnreadableIsNotNone(t *testing.T) {
+	t.Run("dashboard all unreadable shows n/a and Unavailable", func(t *testing.T) {
+		r := renderApp(t, dashboardHTML, map[string]any{
+			"users":   map[string]any{"unreadable": 2, "unavailable": true},
+			"devices": map[string]any{"unreadable": 1, "unavailable": true, "os_breakdown": map[string]int{}},
+		})
+		mustShow(t, r, "stats-grid", "n/a")
+		mustShow(t, r, "widgets-grid", "Unavailable: user records could not be read", "Unavailable: device records could not be read")
+	})
+	t.Run("dashboard partial read says so", func(t *testing.T) {
+		r := renderApp(t, dashboardHTML, map[string]any{
+			"users":   map[string]any{"total": 1, "active": 1, "mfa_enabled": 1, "mfa_percentage": 100, "unreadable": 1},
+			"devices": map[string]any{"total": 1, "unreadable": 1, "os_breakdown": map[string]int{"Mac OS X": 1}},
+		})
+		mustShow(t, r, "stats-grid", "Users (+1 unreadable)", "Devices (+1 unreadable)")
+		mustShow(t, r, "widgets-grid", "MFA adoption is incomplete")
+	})
+	t.Run("compliance partial read does not claim completeness", func(t *testing.T) {
+		r := renderApp(t, complianceHTML, map[string]any{
+			"mfa":       map[string]any{"total": 1, "enrolled": 1, "percentage": 100, "unreadable": 1, "without_mfa": []any{}},
+			"fde":       map[string]any{"total": 1, "encrypted": 1, "percentage": 100, "unreadable": 2},
+			"passwords": map[string]any{"total": 1, "unreadable": 1, "buckets": []any{}},
+			"admins":    map[string]any{"total": 2, "unreadable": 1, "list": []any{map[string]any{"email": "a@x.com"}}},
+		})
+		mustShow(t, r, "mfa-summary", "1 user records could not be read")
+		mustShow(t, r, "mfa-without", "No readable active user is missing MFA")
+		mustNotShow(t, r, "mfa-without", "All active users have MFA enrolled.")
+		mustShow(t, r, "fde-summary", "2 device records could not be read")
+		mustShow(t, r, "password-summary", "1 user records could not be read")
+		mustShow(t, r, "admin-summary", "1 admin records could not be read")
+	})
+	t.Run("compliance refresh to an unavailable section drops the old content", func(t *testing.T) {
+		good := map[string]any{
+			"mfa":       map[string]any{"total": 2, "enrolled": 1, "percentage": 50, "without_mfa": []any{map[string]any{"username": "bob"}}},
+			"fde":       map[string]any{"total": 1, "encrypted": 0, "unencrypted": []any{map[string]any{"hostname": "old-host"}}, "by_os": []any{map[string]any{"os": "Mac OS X", "total": 1}}},
+			"passwords": map[string]any{"total": 1, "buckets": []any{map[string]any{"label": "<30d", "count": 9}}},
+			"admins":    map[string]any{"total": 1, "list": []any{map[string]any{"email": "old@x.com"}}},
+		}
+		r := renderApp(t, complianceHTML, good, map[string]any{"warnings": []string{"all unreadable"}})
+		mustShow(t, r, "mfa-summary", "MFA data not available.")
+		mustShow(t, r, "fde-summary", "Device encryption data not available.")
+		mustNotShow(t, r, "fde-unencrypted", "old-host")
+		mustNotShow(t, r, "fde-by-os", "Mac OS X")
+		mustNotShow(t, r, "mfa-without", "bob")
+		mustNotShow(t, r, "password-histogram", "9")
+		mustNotShow(t, r, "admin-list", "old@x.com")
+	})
+	t.Run("device all unreadable shows Unavailable, not none", func(t *testing.T) {
+		r := renderApp(t, deviceHTML, map[string]any{
+			"device":               map[string]any{"id": "d1", "hostname": "h"},
+			"policies_unavailable": true,
+			"system_insights":      map[string]any{"logged_in_users_unavailable": true, "disks_unavailable": true},
+		})
+		mustShow(t, r, "policies", "Unavailable: policy records could not be read.")
+		mustNotShow(t, r, "policies", "No policies applied.")
+		mustShow(t, r, "system-insights", "Unavailable: records could not be read", "Unavailable: disk records could not be read.")
+	})
+	t.Run("user all ssh keys unreadable shows Unavailable", func(t *testing.T) {
+		r := renderApp(t, userHTML, map[string]any{"user": map[string]any{"id": "u1", "username": "alice"}, "ssh_keys_unavailable": true})
+		mustShow(t, r, "ssh-keys", "Unavailable: SSH key records could not be read.")
+		mustNotShow(t, r, "ssh-keys", "No SSH keys.")
+	})
+	t.Run("insights all unreadable shows Unavailable, not no events", func(t *testing.T) {
+		r := renderApp(t, insightsHTML, map[string]any{
+			"bins": []any{map[string]any{"bucket": "2026-04-24T11:00:00Z", "counts": map[string]int{}}}, "events_unavailable": true,
+		})
+		mustShow(t, r, "chart", "Unavailable: event records could not be read.")
+		mustNotShow(t, r, "chart", "No events in this window.")
+		mustShow(t, r, "top-users", "Unavailable: event records could not be read.")
+	})
+	t.Run("genuinely empty still reads as none", func(t *testing.T) {
+		r := renderApp(t, deviceHTML, map[string]any{"device": map[string]any{"id": "d1", "hostname": "h"}})
+		mustShow(t, r, "policies", "No policies applied.")
+		r = renderApp(t, insightsHTML, map[string]any{"bins": []any{}})
+		mustShow(t, r, "chart", "No events in this window.")
+	})
+}
+
+// An empty tool result goes through showError; #error is hidden by CSS too.
+func TestAppsRender_ErrorIsVisible(t *testing.T) {
+	for name, page := range map[string]string{"dashboard": dashboardHTML, "compliance": complianceHTML, "device": deviceHTML, "user": userHTML, "insights": insightsHTML} {
+		t.Run(name, func(t *testing.T) {
+			r := renderApp(t, page, nil)
+			if e := r["error"]; !e.Visible || e.Text == "" {
+				t.Errorf("#error must be visible with a message, got %+v", e)
+			}
+		})
+	}
+}
+
+func TestAppsRender_ReviewThree(t *testing.T) {
+	t.Run("device unreadable uptime shows Unavailable, not missing data", func(t *testing.T) {
+		r := renderApp(t, deviceHTML, map[string]any{
+			"device": map[string]any{"id": "d1", "hostname": "h"}, "system_insights": map[string]any{"uptime_unavailable": true},
+		})
+		mustShow(t, r, "system-insights", "Unavailable: record could not be read")
+		mustNotShow(t, r, "system-insights", "No system-insights data")
+	})
+	t.Run("device policy whose name record was unreadable", func(t *testing.T) {
+		r := renderApp(t, deviceHTML, map[string]any{
+			"device":   map[string]any{"id": "d1", "hostname": "h"},
+			"policies": []any{map[string]any{"id": "p1", "name_unavailable": true}, map[string]any{"id": "p2"}},
+		})
+		mustShow(t, r, "policies", "(name could not be read)", "(unnamed)")
+	})
+	t.Run("dashboard widgets disclose partial reads and bad last-contact times", func(t *testing.T) {
+		r := renderApp(t, dashboardHTML, map[string]any{
+			"users":   map[string]any{"total": 1, "active": 1, "unreadable": 1},
+			"devices": map[string]any{"total": 2, "unreadable": 1, "bad_last_contact": 1, "os_breakdown": map[string]int{"Mac OS X": 2}},
+		})
+		mustShow(t, r, "widgets-grid",
+			"1 user records could not be read; status counts are incomplete.",
+			"1 device records could not be read; the OS breakdown is incomplete.",
+			"1 device records could not be read; connectivity is incomplete.",
+			"1 devices have a last-contact time that could not be parsed")
+	})
+}
+
+// Review 4: device view, an unparsable last-contact time is "unknown", not a
+// confident red "Offline"; a failed policy catalog leaves names unknown.
+func TestAppsRender_DeviceConnectivityUnknown(t *testing.T) {
+	r := renderApp(t, deviceHTML, map[string]any{
+		"device":   map[string]any{"id": "d1", "hostname": "h"},
+		"status":   map[string]any{"connectivity": "unknown"},
+		"policies": []any{map[string]any{"id": "p1", "name_unavailable": true}},
+	})
+	found := false
+	for _, s := range r {
+		if strings.Contains(s.Text, "Connectivity unknown") {
+			found = true
+		}
+	}
+	if !found {
+		t.Errorf("unknown connectivity must render as such, got %+v", r)
+	}
+	mustShow(t, r, "policies", "(name could not be read)")
+}

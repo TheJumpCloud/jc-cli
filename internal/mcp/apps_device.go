@@ -46,13 +46,16 @@ type deviceViewArgs struct {
 // per-card UI, and a Warnings list when a sub-fetch failed but the
 // overall view is still useful.
 type deviceViewData struct {
-	Device         deviceHeader      `json:"device"`
-	Status         deviceStatusSnap  `json:"status"`
-	Groups         []usergroups.Ref  `json:"groups"`
-	Policies       []policyRef       `json:"policies"`
-	SystemInsights *deviceInsights   `json:"system_insights,omitempty"`
-	RecentEvents   []json.RawMessage `json:"recent_events"`
-	Warnings       []string          `json:"warnings,omitempty"`
+	Device   deviceHeader     `json:"device"`
+	Status   deviceStatusSnap `json:"status"`
+	Groups   []usergroups.Ref `json:"groups"`
+	Policies []policyRef      `json:"policies"`
+	// PoliciesUnavailable: association records came back but none could be
+	// read, so an empty Policies means "unknown", not "none applied".
+	PoliciesUnavailable bool              `json:"policies_unavailable,omitempty"`
+	SystemInsights      *deviceInsights   `json:"system_insights,omitempty"`
+	RecentEvents        []json.RawMessage `json:"recent_events"`
+	Warnings            []string          `json:"warnings,omitempty"`
 }
 
 type deviceHeader struct {
@@ -69,7 +72,8 @@ type deviceHeader struct {
 
 type deviceStatusSnap struct {
 	Active bool `json:"active"`
-	// Connectivity bucket: online (<1h), recent (<24h), stale (<7d), offline.
+	// Connectivity bucket: online (<1h), recent (<24h), stale (<7d), offline,
+	// or unknown when lastContact is present but does not parse.
 	// Mirrors aggregateDeviceStats in apps.go so the dashboard and
 	// device_view agree on what "online" means.
 	Connectivity string `json:"connectivity"`
@@ -80,6 +84,10 @@ type deviceStatusSnap struct {
 type policyRef struct {
 	ID   string `json:"id"`
 	Name string `json:"name,omitempty"`
+	// NameUnavailable: the policy catalog had unreadable records and this
+	// policy's name was not among the readable ones, so an empty Name means
+	// "unknown", not "unnamed".
+	NameUnavailable bool `json:"name_unavailable,omitempty"`
 }
 
 type deviceInsights struct {
@@ -89,6 +97,11 @@ type deviceInsights struct {
 	UptimeSeconds int64                `json:"uptime_seconds,omitempty"`
 	LoggedInUsers []deviceInsightsUser `json:"logged_in_users,omitempty"`
 	Disks         []deviceInsightsDisk `json:"disks,omitempty"`
+	// Set when rows came back but none could be read: the list is unknown,
+	// not empty.
+	LoggedInUsersUnavailable bool `json:"logged_in_users_unavailable,omitempty"`
+	UptimeUnavailable        bool `json:"uptime_unavailable,omitempty"`
+	DisksUnavailable         bool `json:"disks_unavailable,omitempty"`
 }
 
 type deviceInsightsUser struct {
@@ -176,6 +189,9 @@ func fetchDeviceViewData(ctx context.Context, args deviceViewArgs) (*deviceViewD
 		warnings = append(warnings, msg)
 		mu.Unlock()
 	}
+	if connectivity == "unknown" {
+		addWarning("status: the device's last-contact time could not be parsed; connectivity is unknown")
+	}
 
 	data.Device = deviceHeader{
 		ID:           d.ID,
@@ -240,6 +256,7 @@ func fetchDeviceViewData(ctx context.Context, args deviceViewArgs) (*deviceViewD
 			return
 		}
 		policyIDs := make([]string, 0, len(assocs.Data))
+		unreadableAssocs := 0
 		for _, raw := range assocs.Data {
 			var a struct {
 				To struct {
@@ -247,13 +264,24 @@ func fetchDeviceViewData(ctx context.Context, args deviceViewArgs) (*deviceViewD
 				} `json:"to"`
 			}
 			if err := json.Unmarshal(raw, &a); err != nil {
+				unreadableAssocs++
 				continue
 			}
 			if a.To.ID != "" {
 				policyIDs = append(policyIDs, a.To.ID)
 			}
 		}
+		if w := unreadableWarning("policies", unreadableAssocs, len(assocs.Data), "the policy list is incomplete and a bound policy may be missing"); w != "" {
+			addWarning(w)
+		}
 		if len(policyIDs) == 0 {
+			if unreadableAssocs > 0 {
+				// Nothing readable: "No policies applied" would be a
+				// false negative.
+				mu.Lock()
+				data.PoliciesUnavailable = true
+				mu.Unlock()
+			}
 			return
 		}
 
@@ -265,7 +293,7 @@ func fetchDeviceViewData(ctx context.Context, args deviceViewArgs) (*deviceViewD
 			// count and IDs even though the names are missing.
 			refs := make([]policyRef, 0, len(policyIDs))
 			for _, pid := range policyIDs {
-				refs = append(refs, policyRef{ID: pid})
+				refs = append(refs, policyRef{ID: pid, NameUnavailable: true})
 			}
 			addWarning(fmt.Sprintf("policy names: %v", err))
 			mu.Lock()
@@ -274,19 +302,25 @@ func fetchDeviceViewData(ctx context.Context, args deviceViewArgs) (*deviceViewD
 			return
 		}
 		nameByID := make(map[string]string, len(all.Data))
+		unreadableNames := 0
 		for _, raw := range all.Data {
 			var p struct {
 				ID   string `json:"id"`
 				Name string `json:"name"`
 			}
 			if err := json.Unmarshal(raw, &p); err != nil {
+				unreadableNames++
 				continue
 			}
 			nameByID[p.ID] = p.Name
 		}
+		if unreadableNames > 0 {
+			addWarning(fmt.Sprintf("policy names: names for %d of %d policies could not be read", unreadableNames, len(all.Data)))
+		}
 		refs := make([]policyRef, 0, len(policyIDs))
 		for _, pid := range policyIDs {
-			refs = append(refs, policyRef{ID: pid, Name: nameByID[pid]})
+			_, found := nameByID[pid]
+			refs = append(refs, policyRef{ID: pid, Name: nameByID[pid], NameUnavailable: !found && unreadableNames > 0})
 		}
 		sort.Slice(refs, func(i, j int) bool {
 			// Empty names sort last so named policies surface first.
@@ -326,7 +360,10 @@ func fetchDeviceViewData(ctx context.Context, args deviceViewArgs) (*deviceViewD
 			var row struct {
 				TotalSeconds int64 `json:"total_seconds"`
 			}
-			if err := json.Unmarshal(up.Data[0], &row); err == nil {
+			if err := json.Unmarshal(up.Data[0], &row); err != nil {
+				addWarning("uptime: the uptime record could not be read")
+				insights.UptimeUnavailable = true
+			} else {
 				insights.UptimeSeconds = row.TotalSeconds
 			}
 		}
@@ -338,6 +375,7 @@ func fetchDeviceViewData(ctx context.Context, args deviceViewArgs) (*deviceViewD
 		if err != nil {
 			addWarning(fmt.Sprintf("logged_in_users: %v", err))
 		} else {
+			unreadable := 0
 			for _, raw := range liu.Data {
 				var u struct {
 					User string `json:"user"`
@@ -346,12 +384,17 @@ func fetchDeviceViewData(ctx context.Context, args deviceViewArgs) (*deviceViewD
 					Host string `json:"host"`
 				}
 				if err := json.Unmarshal(raw, &u); err != nil {
+					unreadable++
 					continue
 				}
 				insights.LoggedInUsers = append(insights.LoggedInUsers, deviceInsightsUser{
 					User: u.User, Type: u.Type, Time: u.Time, Host: u.Host,
 				})
 			}
+			if w := unreadableWarning("logged_in_users", unreadable, len(liu.Data), "the login list is incomplete"); w != "" {
+				addWarning(w)
+			}
+			insights.LoggedInUsersUnavailable = unreadable > 0 && len(insights.LoggedInUsers) == 0
 		}
 
 		di, err := v2.ListAll(ctx, "/systeminsights/disk_info", api.V2ListOptions{
@@ -361,6 +404,7 @@ func fetchDeviceViewData(ctx context.Context, args deviceViewArgs) (*deviceViewD
 		if err != nil {
 			addWarning(fmt.Sprintf("disk_info: %v", err))
 		} else {
+			unreadable := 0
 			for _, raw := range di.Data {
 				var row struct {
 					Name       string `json:"name"`
@@ -369,6 +413,7 @@ func fetchDeviceViewData(ctx context.Context, args deviceViewArgs) (*deviceViewD
 					Free       int64  `json:"free"`
 				}
 				if err := json.Unmarshal(raw, &row); err != nil {
+					unreadable++
 					continue
 				}
 				insights.Disks = append(insights.Disks, deviceInsightsDisk{
@@ -376,11 +421,16 @@ func fetchDeviceViewData(ctx context.Context, args deviceViewArgs) (*deviceViewD
 					SizeBytes: row.Size, FreeBytes: row.Free,
 				})
 			}
+			if w := unreadableWarning("disk_info", unreadable, len(di.Data), "the disk list is incomplete"); w != "" {
+				addWarning(w)
+			}
+			insights.DisksUnavailable = unreadable > 0 && len(insights.Disks) == 0
 		}
 
 		// Only set the field if at least one sub-query returned data;
 		// keeps `omitempty` honest in the JSON output.
-		if insights.UptimeSeconds > 0 || len(insights.LoggedInUsers) > 0 || len(insights.Disks) > 0 {
+		if insights.UptimeSeconds > 0 || len(insights.LoggedInUsers) > 0 || len(insights.Disks) > 0 ||
+			insights.LoggedInUsersUnavailable || insights.DisksUnavailable || insights.UptimeUnavailable {
 			mu.Lock()
 			data.SystemInsights = insights
 			mu.Unlock()
@@ -441,7 +491,9 @@ func fetchDeviceViewData(ctx context.Context, args deviceViewArgs) (*deviceViewD
 }
 
 // connectivityBucket maps a device's last-contact timestamp to one of
-// the four buckets the dashboard already uses. Centralized here (rather
+// the four buckets the dashboard already uses, or "unknown" when the
+// timestamp is present but unparsable (the dashboard counts those in
+// BadLastContact). Centralized here (rather
 // than reaching into apps.go) so the function stays self-contained and
 // the buckets can drift independently if device_view ever wants
 // different thresholds.
@@ -451,7 +503,8 @@ func connectivityBucket(lastContact string, now time.Time) string {
 	}
 	t, err := time.Parse(time.RFC3339, lastContact)
 	if err != nil {
-		return "offline"
+		// Present but unparsable is drift, not evidence of "offline".
+		return "unknown"
 	}
 	age := now.Sub(t)
 	switch {
@@ -475,7 +528,7 @@ func (s *Server) registerDeviceView() {
 		Description: "Show an interactive JumpCloud device inventory view: header (hostname, OS+version, serial, last contact, agent version), " +
 			"TIMESTAMP PRECISION: created here comes from GET /systems/{id}, which returns whole seconds (2024-05-14T03:31:31.000Z). devices_search returns the SAME field on the SAME device with milliseconds (…31.286Z) — a JumpCloud inconsistency between two of its own endpoints, not a truncation by jc, verified by comparing both raw responses. Do not correlate this value against Directory Insights events, which carry millisecond precision; use devices_search when exact ordering matters. " +
 			"Field names here are snake_case: this is a jc-shaped projection, not an API passthrough. The passthrough tools (devices_search, users_get, users_search) return JumpCloud's own camelCase (displayName, serialNumber, lastContact) for the same facts. That split is deliberate — camelCase means the API said it, snake_case means jc composed it — but it does mean the same fact is spelled two ways depending on which tool you asked. " +
-			"status badges (online/stale/offline, FDE, MDM), group memberships, applied policies, a system-insights snapshot " +
+			"status badges (online/recent/stale/offline, or unknown when the last-contact time can't be read; FDE, MDM), group memberships, applied policies, a system-insights snapshot " +
 			"(uptime, logged-in users, disks), and recent Directory Insights events for the device. " +
 			"Required input: device (hostname, displayName, or 24-char hex ID). " +
 			"Renders as a rich inventory panel in MCP App-capable hosts; returns the same data as JSON when rendering isn't supported.",

@@ -313,12 +313,22 @@ type userStats struct {
 	Locked        int     `json:"locked"`
 	MFAEnabled    int     `json:"mfa_enabled"`
 	MFAPercentage float64 `json:"mfa_percentage"`
+	// Unreadable counts records that did not decode and are left out of the
+	// numbers above; Unavailable is set when every record failed.
+	Unreadable  int  `json:"unreadable,omitempty"`
+	Unavailable bool `json:"unavailable,omitempty"`
 }
 
 type deviceStats struct {
 	Total        int            `json:"total"`
 	OSBreakdown  map[string]int `json:"os_breakdown"`
 	Connectivity connectivity   `json:"connectivity"`
+	Unreadable   int            `json:"unreadable,omitempty"`
+	Unavailable  bool           `json:"unavailable,omitempty"`
+	// BadLastContact counts devices whose lastContact is present but does
+	// not parse; they are left out of Connectivity rather than called
+	// Offline.
+	BadLastContact int `json:"bad_last_contact,omitempty"`
 }
 
 type connectivity struct {
@@ -345,7 +355,9 @@ func fetchDashboardData(ctx context.Context) (*dashboardData, error) {
 	var (
 		mu   sync.Mutex
 		data dashboardData
-		errs []string
+		errs []string // fetch failures
+		// decodeWarnings: records fetched fine but could not be read.
+		decodeWarnings []string
 	)
 	data.Timestamp = nowFunc().UTC().Format(time.RFC3339)
 	data.Resources = &resourceStats{} // shared across goroutines; fields set individually under mu
@@ -370,8 +382,11 @@ func fetchDashboardData(ctx context.Context) (*dashboardData, error) {
 			mu.Unlock()
 			return
 		}
-		stats := aggregateUserStats(result.Data)
+		stats, unreadable := aggregateUserStats(result.Data)
 		mu.Lock()
+		if w := unreadableWarning("users", unreadable, len(result.Data), "counts are incomplete"); w != "" {
+			decodeWarnings = append(decodeWarnings, w)
+		}
 		data.Users = stats
 		mu.Unlock()
 	}()
@@ -394,8 +409,16 @@ func fetchDashboardData(ctx context.Context) (*dashboardData, error) {
 			mu.Unlock()
 			return
 		}
-		stats := aggregateDeviceStats(result.Data, nowFunc())
+		stats, unreadable := aggregateDeviceStats(result.Data, nowFunc())
 		mu.Lock()
+		if w := unreadableWarning("devices", unreadable, len(result.Data), "counts are incomplete"); w != "" {
+			decodeWarnings = append(decodeWarnings, w)
+		}
+		if stats.BadLastContact > 0 {
+			decodeWarnings = append(decodeWarnings, fmt.Sprintf(
+				"devices: %d of %d have a last-contact time that could not be parsed; connectivity is incomplete",
+				stats.BadLastContact, len(result.Data)))
+		}
 		data.Devices = stats
 		mu.Unlock()
 	}()
@@ -512,22 +535,31 @@ func fetchDashboardData(ctx context.Context) (*dashboardData, error) {
 
 	wg.Wait()
 
-	// Fill nil sections with zero-value structs so JSON output is consistent.
+	// Bail out only when API calls failed and neither users nor devices
+	// produced anything. errs holds fetch failures only: a section whose
+	// records could not be read was fetched fine, and its warning is the
+	// useful output, so it must not turn the dashboard into an error.
+	usersEmpty := data.Users == nil || (data.Users.Total == 0 && data.Users.Unreadable == 0)
+	devicesEmpty := data.Devices == nil || (data.Devices.Total == 0 && data.Devices.Unreadable == 0)
+	if len(errs) > 0 && usersEmpty && devicesEmpty {
+		return nil, fmt.Errorf("all API calls failed: %s", strings.Join(errs, "; "))
+	}
+
+	// Fill nil sections so JSON output is consistent. A nil users or
+	// devices section means its fetch failed: mark it unavailable so the
+	// UI shows n/a next to the error, not a confident zero.
 	if data.Users == nil {
-		data.Users = &userStats{}
+		data.Users = &userStats{Unavailable: true}
 	}
 	if data.Devices == nil {
-		data.Devices = &deviceStats{OSBreakdown: map[string]int{}}
+		data.Devices = &deviceStats{OSBreakdown: map[string]int{}, Unavailable: true}
 	}
 	if data.Events == nil {
 		data.Events = &eventStats{}
 	}
 
-	if len(errs) > 0 && data.Users.Total == 0 && data.Devices.Total == 0 {
-		return nil, fmt.Errorf("all API calls failed: %s", strings.Join(errs, "; "))
-	}
-	if len(errs) > 0 {
-		data.Warnings = errs
+	if warnings := append(errs, decodeWarnings...); len(warnings) > 0 {
+		data.Warnings = warnings
 	}
 
 	return &data, nil
@@ -535,8 +567,9 @@ func fetchDashboardData(ctx context.Context) (*dashboardData, error) {
 
 // aggregateUserStats computes user status and MFA counts from raw JSON.
 // Mirrors internal/tui/screen/dashboard.go:aggregateUsers.
-func aggregateUserStats(data []json.RawMessage) *userStats {
+func aggregateUserStats(data []json.RawMessage) (*userStats, int) {
 	s := &userStats{}
+	unreadable := 0
 	for _, raw := range data {
 		var u struct {
 			Activated     bool `json:"activated"`
@@ -545,6 +578,7 @@ func aggregateUserStats(data []json.RawMessage) *userStats {
 			TOTPEnabled   bool `json:"totp_enabled"`
 		}
 		if err := json.Unmarshal(raw, &u); err != nil {
+			unreadable++
 			continue
 		}
 		s.Total++
@@ -563,21 +597,40 @@ func aggregateUserStats(data []json.RawMessage) *userStats {
 	if s.Total > 0 {
 		s.MFAPercentage = float64(s.MFAEnabled) / float64(s.Total) * 100
 	}
-	return s
+	s.Unreadable = unreadable
+	s.Unavailable = unreadable > 0 && unreadable == len(data)
+	return s, unreadable
+}
+
+// unreadableWarning words the warning for a section with records that did
+// not decode; "" when none failed. Absent data is not evidence: the section
+// must not be presented as complete.
+func unreadableWarning(section string, unreadable, total int, consequence string) string {
+	if unreadable == 0 {
+		return ""
+	}
+	if unreadable == total {
+		return fmt.Sprintf("%s: all %d records could not be read; section unavailable", section, total)
+	}
+	return fmt.Sprintf("%s: %d of %d records could not be read; %s", section, unreadable, total, consequence)
 }
 
 // aggregateDeviceStats computes OS distribution and connectivity buckets.
-// Mirrors internal/tui/screen/dashboard.go:aggregateDevices.
-func aggregateDeviceStats(data []json.RawMessage, now time.Time) *deviceStats {
+// Like internal/tui/screen/dashboard.go:aggregateDevices, except that a
+// present but unparsable lastContact is counted in BadLastContact here
+// instead of as Offline (the TUI still counts it Offline; JCCLI-12).
+func aggregateDeviceStats(data []json.RawMessage, now time.Time) (*deviceStats, int) {
 	s := &deviceStats{
 		OSBreakdown: make(map[string]int),
 	}
+	unreadable := 0
 	for _, raw := range data {
 		var dev struct {
 			OS          string `json:"os"`
 			LastContact string `json:"lastContact"`
 		}
 		if err := json.Unmarshal(raw, &dev); err != nil {
+			unreadable++
 			continue
 		}
 		s.Total++
@@ -588,23 +641,28 @@ func aggregateDeviceStats(data []json.RawMessage, now time.Time) *deviceStats {
 		}
 		s.OSBreakdown[osName]++
 
-		if dev.LastContact != "" {
-			if t, err := time.Parse(time.RFC3339, dev.LastContact); err == nil {
-				age := now.Sub(t)
-				switch {
-				case age < time.Hour:
-					s.Connectivity.Online++
-				case age < 24*time.Hour:
-					s.Connectivity.Recent++
-				case age < 7*24*time.Hour:
-					s.Connectivity.Stale++
-				default:
-					s.Connectivity.Offline++
-				}
-				continue
-			}
+		if dev.LastContact == "" {
+			s.Connectivity.Offline++ // never contacted
+			continue
 		}
-		s.Connectivity.Offline++
+		t, err := time.Parse(time.RFC3339, dev.LastContact)
+		if err != nil {
+			// Present but unparsable is drift: count it, don't call it Offline.
+			s.BadLastContact++
+			continue
+		}
+		switch age := now.Sub(t); {
+		case age < time.Hour:
+			s.Connectivity.Online++
+		case age < 24*time.Hour:
+			s.Connectivity.Recent++
+		case age < 7*24*time.Hour:
+			s.Connectivity.Stale++
+		default:
+			s.Connectivity.Offline++
+		}
 	}
-	return s
+	s.Unreadable = unreadable
+	s.Unavailable = unreadable > 0 && unreadable == len(data)
+	return s, unreadable
 }
