@@ -849,3 +849,43 @@ func TestDashboardScreen_UnreadableUserRecordShowsError(t *testing.T) {
 		t.Errorf("error = %q", d.errors[wkUserList])
 	}
 }
+
+// A present but unparsable lastContact is counted apart from the buckets,
+// not called Offline; a missing one is still never-contacted (Offline).
+func TestAggregateDevices_BadLastContactNotOffline(t *testing.T) {
+	now := time.Date(2026, 1, 15, 12, 0, 0, 0, time.UTC)
+	agg, err := aggregateDevices([]json.RawMessage{
+		json.RawMessage(`{"os":"Mac OS X","lastContact":"yesterday-ish"}`),
+		json.RawMessage(`{"os":"Mac OS X"}`),
+		json.RawMessage(`{"os":"Mac OS X","lastContact":"2026-01-15T11:30:00Z"}`),
+	}, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if agg.BadLastContact != 1 || agg.Offline != 1 || agg.Online != 1 || agg.Total != 3 {
+		t.Errorf("agg = %+v, want bad=1 offline=1 online=1 total=3", agg)
+	}
+}
+
+func TestDashboardScreen_CardColorDevicesLeavesOutBadLastContact(t *testing.T) {
+	d := NewDashboardScreen()
+	// 1 offline of 2 known devices is 50%: amber. Counting the 2 unparsable
+	// ones as offline would make it 75%: red.
+	d.deviceAgg = &deviceAggregation{Online: 1, Offline: 1, BadLastContact: 2, Total: 4}
+	if c := d.cardColor("devices", style.ColorSuccess); c != style.ColorWarning {
+		t.Errorf("cardColor = %v, want amber", c)
+	}
+}
+
+// The connectivity widget says how many devices it left out.
+func TestDashboardScreen_ConnectivityWidgetShowsBadLastContact(t *testing.T) {
+	d := NewDashboardScreen()
+	d.Init()
+	d.Update(tea.WindowSizeMsg{Width: 120, Height: 40})
+	d.loading[wkDeviceList] = false
+	d.deviceAgg = &deviceAggregation{Online: 1, BadLastContact: 2, Total: 3}
+	out := d.renderRightWidgets(1)
+	if !strings.Contains(out, "2 of 3 devices have a last-contact time that could not be parsed") {
+		t.Errorf("connectivity widget does not disclose the unparsable devices:\n%s", out)
+	}
+}

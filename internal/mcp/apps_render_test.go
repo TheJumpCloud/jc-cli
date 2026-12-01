@@ -172,6 +172,16 @@ func mustShow(t *testing.T, r map[string]renderedSection, id string, parts ...st
 	}
 }
 
+// mustShowCount asserts that a section shows sub exactly n times, so one
+// section's label cannot stand in for another's.
+func mustShowCount(t *testing.T, r map[string]renderedSection, id, sub string, n int) {
+	t.Helper()
+	mustShow(t, r, id)
+	if got := strings.Count(r[id].Text, sub); got != n {
+		t.Errorf("#%s shows %q %d times, want %d: %q", id, sub, got, n, r[id].Text)
+	}
+}
+
 func mustNotShow(t *testing.T, r map[string]renderedSection, id string, parts ...string) {
 	t.Helper()
 	for _, p := range parts {
@@ -207,7 +217,7 @@ func TestAppsRender_UnreadableIsNotNone(t *testing.T) {
 			"devices": map[string]any{"unreadable": 1, "unavailable": true, "os_breakdown": map[string]int{}},
 		})
 		mustShow(t, r, "stats-grid", "n/a")
-		mustShow(t, r, "widgets-grid", "Unavailable: user records could not be read", "Unavailable: device records could not be read")
+		mustShowCount(t, r, "widgets-grid", "Unavailable (see warnings)", 4) // user status, MFA, device OS, connectivity
 	})
 	t.Run("dashboard partial read says so", func(t *testing.T) {
 		r := renderApp(t, dashboardHTML, map[string]any{
@@ -253,13 +263,14 @@ func TestAppsRender_UnreadableIsNotNone(t *testing.T) {
 			"policies_unavailable": true,
 			"system_insights":      map[string]any{"logged_in_users_unavailable": true, "disks_unavailable": true},
 		})
-		mustShow(t, r, "policies", "Unavailable: policy records could not be read.")
+		mustShow(t, r, "policies", "Unavailable (see warnings)")
 		mustNotShow(t, r, "policies", "No policies applied.")
-		mustShow(t, r, "system-insights", "Unavailable: records could not be read", "Unavailable: disk records could not be read.")
+		mustShowCount(t, r, "system-insights", "Unavailable (see warnings)", 2) // sessions, disks
+		mustShow(t, r, "system-insights", "Disks Unavailable (see warnings)")
 	})
 	t.Run("user all ssh keys unreadable shows Unavailable", func(t *testing.T) {
 		r := renderApp(t, userHTML, map[string]any{"user": map[string]any{"id": "u1", "username": "alice"}, "ssh_keys_unavailable": true})
-		mustShow(t, r, "ssh-keys", "Unavailable: SSH key records could not be read.")
+		mustShow(t, r, "ssh-keys", "Unavailable (see warnings)")
 		mustNotShow(t, r, "ssh-keys", "No SSH keys.")
 	})
 	t.Run("insights all unreadable shows Unavailable, not no events", func(t *testing.T) {
@@ -295,7 +306,7 @@ func TestAppsRender_ReviewThree(t *testing.T) {
 		r := renderApp(t, deviceHTML, map[string]any{
 			"device": map[string]any{"id": "d1", "hostname": "h"}, "system_insights": map[string]any{"uptime_unavailable": true},
 		})
-		mustShow(t, r, "system-insights", "Unavailable: record could not be read")
+		mustShow(t, r, "system-insights", "Unavailable (see warnings)")
 		mustNotShow(t, r, "system-insights", "No system-insights data")
 	})
 	t.Run("device policy whose name record was unreadable", func(t *testing.T) {
@@ -303,7 +314,7 @@ func TestAppsRender_ReviewThree(t *testing.T) {
 			"device":   map[string]any{"id": "d1", "hostname": "h"},
 			"policies": []any{map[string]any{"id": "p1", "name_unavailable": true}, map[string]any{"id": "p2"}},
 		})
-		mustShow(t, r, "policies", "(name could not be read)", "(unnamed)")
+		mustShow(t, r, "policies", "(name unavailable)", "(unnamed)")
 	})
 	t.Run("dashboard widgets disclose partial reads and bad last-contact times", func(t *testing.T) {
 		r := renderApp(t, dashboardHTML, map[string]any{
@@ -335,5 +346,93 @@ func TestAppsRender_DeviceConnectivityUnknown(t *testing.T) {
 	if !found {
 		t.Errorf("unknown connectivity must render as such, got %+v", r)
 	}
-	mustShow(t, r, "policies", "(name could not be read)")
+	mustShow(t, r, "policies", "(name unavailable)")
+}
+
+// A section whose fetch FAILED says Unavailable (or n/a), never the
+// empty-state text; a section fetched fine and empty still says none.
+func TestAppsRender_FailedFetchIsNotNone(t *testing.T) {
+	dev := map[string]any{"id": "d1", "hostname": "h"}
+	t.Run("device policies fetch failed", func(t *testing.T) {
+		r := renderApp(t, deviceHTML, map[string]any{"device": dev, "policies_unavailable": true})
+		mustShow(t, r, "policies", "Unavailable")
+		mustNotShow(t, r, "policies", "No policies applied.")
+	})
+	t.Run("device groups fetch failed", func(t *testing.T) {
+		r := renderApp(t, deviceHTML, map[string]any{"device": dev, "groups_unavailable": true})
+		mustShow(t, r, "groups", "Unavailable")
+		mustNotShow(t, r, "groups", "No group memberships.")
+	})
+	t.Run("device sessions, disks and uptime fetch failed", func(t *testing.T) {
+		r := renderApp(t, deviceHTML, map[string]any{"device": dev, "system_insights": map[string]any{
+			"logged_in_users_unavailable": true, "disks_unavailable": true, "uptime_unavailable": true}})
+		mustShow(t, r, "system-insights", "Sessions Unavailable", "Uptime Unavailable", "Disks Unavailable (see warnings)")
+		mustShowCount(t, r, "system-insights", "Unavailable (see warnings)", 3)
+		mustNotShow(t, r, "system-insights", "—")
+	})
+	t.Run("device empty but fetched still reads none", func(t *testing.T) {
+		r := renderApp(t, deviceHTML, map[string]any{"device": dev})
+		mustShow(t, r, "groups", "No group memberships.")
+		mustNotShow(t, r, "groups", "Unavailable")
+		mustShow(t, r, "policies", "No policies applied.")
+		mustNotShow(t, r, "policies", "Unavailable")
+		r = renderApp(t, deviceHTML, map[string]any{"device": dev, "system_insights": map[string]any{"uptime_seconds": 90000}})
+		mustShow(t, r, "system-insights", "Sessions —")
+		mustNotShow(t, r, "system-insights", "Unavailable")
+	})
+	user := map[string]any{"id": "u1", "username": "alice"}
+	t.Run("user ssh keys and groups fetch failed", func(t *testing.T) {
+		r := renderApp(t, userHTML, map[string]any{"user": user, "ssh_keys_unavailable": true, "groups_unavailable": true})
+		mustShow(t, r, "ssh-keys", "Unavailable")
+		mustNotShow(t, r, "ssh-keys", "No SSH keys.")
+		mustShow(t, r, "groups", "Unavailable")
+		mustNotShow(t, r, "groups", "No group memberships.")
+	})
+	t.Run("user empty but fetched still reads none", func(t *testing.T) {
+		r := renderApp(t, userHTML, map[string]any{"user": user})
+		mustShow(t, r, "ssh-keys", "No SSH keys.")
+		mustShow(t, r, "groups", "No group memberships.")
+		mustNotShow(t, r, "groups", "Unavailable")
+	})
+	t.Run("dashboard counts and events fetch failed", func(t *testing.T) {
+		r := renderApp(t, dashboardHTML, map[string]any{
+			"users": map[string]any{"total": 1}, "devices": map[string]any{"total": 1},
+			"resources": map[string]any{"user_groups_unavailable": true, "device_groups_unavailable": true,
+				"commands_unavailable": true, "policies_unavailable": true, "applications_unavailable": true},
+			"events": map[string]any{"unavailable": true},
+		})
+		mustShow(t, r, "stats-grid", "n/a User Groups", "n/a Device Groups", "n/a Commands", "n/a Policies", "n/a Applications")
+		mustNotShow(t, r, "stats-grid", "0 User Groups", "0 Device Groups", "0 Commands", "0 Policies", "0 Applications")
+		mustShow(t, r, "widgets-grid", "n/a")
+		mustNotShow(t, r, "widgets-grid", "0 directory events")
+	})
+	t.Run("dashboard zero counts fetched fine still read 0", func(t *testing.T) {
+		r := renderApp(t, dashboardHTML, map[string]any{
+			"users": map[string]any{"total": 1}, "devices": map[string]any{"total": 1},
+			"resources": map[string]any{}, "events": map[string]any{"last_24h": 0},
+		})
+		mustShow(t, r, "stats-grid", "0 User Groups", "0 Applications")
+		mustShow(t, r, "widgets-grid", "0 directory events")
+		mustNotShow(t, r, "widgets-grid", "n/a")
+	})
+}
+
+// External review of #205: a failed recent-events query must not read as
+// "No recent activity" (in an access review: a dormant account).
+func TestAppsRender_RecentEventsUnavailable(t *testing.T) {
+	for name, c := range map[string]struct {
+		page string
+		data map[string]any
+	}{
+		"user":   {userHTML, map[string]any{"user": map[string]any{"id": "u1", "username": "alice"}, "recent_events_unavailable": true}},
+		"device": {deviceHTML, map[string]any{"device": map[string]any{"id": "d1", "hostname": "h"}, "recent_events_unavailable": true}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			r := renderApp(t, c.page, c.data)
+			mustShow(t, r, "recent-events", "Unavailable (see warnings)")
+			mustNotShow(t, r, "recent-events", "No recent activity")
+		})
+	}
+	r := renderApp(t, userHTML, map[string]any{"user": map[string]any{"id": "u1", "username": "alice"}})
+	mustShow(t, r, "recent-events", "No recent activity in last 30 days.")
 }

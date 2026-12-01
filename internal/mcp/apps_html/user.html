@@ -231,9 +231,13 @@
     }
   }
 
-  function renderGroups(groups) {
+  function renderGroups(groups, unavailable) {
     var root = document.getElementById("groups");
     clear(root);
+    if (unavailable) {
+      root.appendChild(el("div", { className: "empty", textContent: "Unavailable (see warnings)" }));
+      return;
+    }
     if (!groups || groups.length === 0) {
       root.appendChild(el("div", { className: "empty", textContent: "No group memberships." }));
       return;
@@ -247,7 +251,7 @@
     var root = document.getElementById("ssh-keys");
     clear(root);
     if (unavailable) {
-      root.appendChild(el("div", { className: "empty", textContent: "Unavailable: SSH key records could not be read." }));
+      root.appendChild(el("div", { className: "empty", textContent: "Unavailable (see warnings)" }));
       return;
     }
     if (!keys || keys.length === 0) {
@@ -273,9 +277,13 @@
     root.appendChild(table);
   }
 
-  function renderEvents(events) {
+  function renderEvents(events, unavailable) {
     var root = document.getElementById("recent-events");
     clear(root);
+    if (unavailable) {
+      root.appendChild(el("div", { className: "empty", textContent: "Unavailable (see warnings)" }));
+      return;
+    }
     if (!events || events.length === 0) {
       root.appendChild(el("div", { className: "empty", textContent: "No recent activity in last 30 days." }));
       return;
@@ -323,9 +331,9 @@
     // mfa_enrollment, not mfa: users_get uses `mfa` for a different shape,
     // so this projection renamed its block to stop the two colliding.
     renderHeader(data.user || {}, data.mfa_enrollment || {});
-    renderGroups(data.groups);
+    renderGroups(data.groups, data.groups_unavailable);
     renderSSHKeys(data.ssh_keys, data.ssh_keys_unavailable);
-    renderEvents(data.recent_events || []);
+    renderEvents(data.recent_events || [], data.recent_events_unavailable);
   }
 
   function showError(msg) {

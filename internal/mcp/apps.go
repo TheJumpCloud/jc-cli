@@ -344,10 +344,18 @@ type resourceStats struct {
 	Commands     int `json:"commands"`
 	Policies     int `json:"policies"`
 	Applications int `json:"applications"`
+	// A true flag means that count's fetch failed: the card shows n/a, not 0.
+	UserGroupsUnavailable   bool `json:"user_groups_unavailable,omitempty"`
+	DeviceGroupsUnavailable bool `json:"device_groups_unavailable,omitempty"`
+	CommandsUnavailable     bool `json:"commands_unavailable,omitempty"`
+	PoliciesUnavailable     bool `json:"policies_unavailable,omitempty"`
+	ApplicationsUnavailable bool `json:"applications_unavailable,omitempty"`
 }
 
 type eventStats struct {
 	Last24h int `json:"last_24h"`
+	// Unavailable: the count fetch failed, so Last24h is not a real zero.
+	Unavailable bool `json:"unavailable,omitempty"`
 }
 
 // fetchDashboardData makes parallel API calls and aggregates results.
@@ -431,6 +439,9 @@ func fetchDashboardData(ctx context.Context) (*dashboardData, error) {
 		if err != nil {
 			mu.Lock()
 			errs = append(errs, fmt.Sprintf("creating V2 client: %v", err))
+			data.Resources.UserGroupsUnavailable = true
+			data.Resources.DeviceGroupsUnavailable = true
+			data.Resources.PoliciesUnavailable = true
 			mu.Unlock()
 			return
 		}
@@ -440,6 +451,7 @@ func fetchDashboardData(ctx context.Context) (*dashboardData, error) {
 		if err != nil {
 			mu.Lock()
 			errs = append(errs, fmt.Sprintf("listing user groups: %v", err))
+			data.Resources.UserGroupsUnavailable = true
 			mu.Unlock()
 		} else {
 			ugCount = len(ug.Data)
@@ -448,6 +460,7 @@ func fetchDashboardData(ctx context.Context) (*dashboardData, error) {
 		if err != nil {
 			mu.Lock()
 			errs = append(errs, fmt.Sprintf("listing device groups: %v", err))
+			data.Resources.DeviceGroupsUnavailable = true
 			mu.Unlock()
 		} else {
 			dgCount = len(dg.Data)
@@ -456,6 +469,7 @@ func fetchDashboardData(ctx context.Context) (*dashboardData, error) {
 		if err != nil {
 			mu.Lock()
 			errs = append(errs, fmt.Sprintf("listing policies: %v", err))
+			data.Resources.PoliciesUnavailable = true
 			mu.Unlock()
 		} else {
 			polCount = len(pol.Data)
@@ -476,6 +490,8 @@ func fetchDashboardData(ctx context.Context) (*dashboardData, error) {
 		if err != nil {
 			mu.Lock()
 			errs = append(errs, fmt.Sprintf("creating V1 client for counts: %v", err))
+			data.Resources.CommandsUnavailable = true
+			data.Resources.ApplicationsUnavailable = true
 			mu.Unlock()
 			return
 		}
@@ -485,6 +501,7 @@ func fetchDashboardData(ctx context.Context) (*dashboardData, error) {
 		if err != nil {
 			mu.Lock()
 			errs = append(errs, fmt.Sprintf("listing commands: %v", err))
+			data.Resources.CommandsUnavailable = true
 			mu.Unlock()
 		} else {
 			cmds = cmdResult.TotalCount
@@ -493,6 +510,7 @@ func fetchDashboardData(ctx context.Context) (*dashboardData, error) {
 		if err != nil {
 			mu.Lock()
 			errs = append(errs, fmt.Sprintf("listing applications: %v", err))
+			data.Resources.ApplicationsUnavailable = true
 			mu.Unlock()
 		} else {
 			apps = appResult.TotalCount
@@ -512,6 +530,7 @@ func fetchDashboardData(ctx context.Context) (*dashboardData, error) {
 		if err != nil {
 			mu.Lock()
 			errs = append(errs, fmt.Sprintf("creating Insights client: %v", err))
+			data.Events = &eventStats{Unavailable: true}
 			mu.Unlock()
 			return
 		}
@@ -525,6 +544,7 @@ func fetchDashboardData(ctx context.Context) (*dashboardData, error) {
 		if err != nil {
 			mu.Lock()
 			errs = append(errs, fmt.Sprintf("counting events: %v", err))
+			data.Events = &eventStats{Unavailable: true}
 			mu.Unlock()
 			return
 		}
@@ -555,7 +575,9 @@ func fetchDashboardData(ctx context.Context) (*dashboardData, error) {
 		data.Devices = &deviceStats{OSBreakdown: map[string]int{}, Unavailable: true}
 	}
 	if data.Events == nil {
-		data.Events = &eventStats{}
+		// Every events path sets data.Events today; if a future early return
+		// skips it, the count is unknown, not an available zero.
+		data.Events = &eventStats{Unavailable: true}
 	}
 
 	if warnings := append(errs, decodeWarnings...); len(warnings) > 0 {
@@ -616,9 +638,8 @@ func unreadableWarning(section string, unreadable, total int, consequence string
 }
 
 // aggregateDeviceStats computes OS distribution and connectivity buckets.
-// Like internal/tui/screen/dashboard.go:aggregateDevices, except that a
-// present but unparsable lastContact is counted in BadLastContact here
-// instead of as Offline (the TUI still counts it Offline; JCCLI-12).
+// Mirrors internal/tui/screen/dashboard.go:aggregateDevices: a present but
+// unparsable lastContact is counted in BadLastContact, not as Offline.
 func aggregateDeviceStats(data []json.RawMessage, now time.Time) (*deviceStats, int) {
 	s := &deviceStats{
 		OSBreakdown: make(map[string]int),

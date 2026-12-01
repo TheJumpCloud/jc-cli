@@ -403,15 +403,20 @@
     var r = data.resources || {};
     var e = data.events || {};
 
+    // count: a failed fetch is n/a, never a zero.
+    function count(n, unavailable) { return unavailable ? 'n/a' : (n || 0); }
+
     // Stat cards
     var grid = document.getElementById('stats-grid');
     clearChildren(grid);
     var cards = [
       [u.unavailable ? 'n/a' : (u.total || 0), 'Users' + (u.unreadable && !u.unavailable ? ' (+' + u.unreadable + ' unreadable)' : '')],
       [d.unavailable ? 'n/a' : (d.total || 0), 'Devices' + (d.unreadable && !d.unavailable ? ' (+' + d.unreadable + ' unreadable)' : '')],
-      [r.user_groups || 0, 'User Groups'], [r.device_groups || 0, 'Device Groups'],
-      [r.commands || 0, 'Commands'], [r.policies || 0, 'Policies'],
-      [r.applications || 0, 'Applications']
+      [count(r.user_groups, r.user_groups_unavailable), 'User Groups'],
+      [count(r.device_groups, r.device_groups_unavailable), 'Device Groups'],
+      [count(r.commands, r.commands_unavailable), 'Commands'],
+      [count(r.policies, r.policies_unavailable), 'Policies'],
+      [count(r.applications, r.applications_unavailable), 'Applications']
     ];
     cards.forEach(function(c) { grid.appendChild(buildStatCard(c[0], c[1])); });
 
@@ -427,7 +432,7 @@
     // User Status
     var w1 = buildWidget('User Status');
     if (u.unavailable) {
-      w1.appendChild(el('div', { color: 'var(--text-muted)', fontSize: '13px' }, ['Unavailable: user records could not be read']));
+      w1.appendChild(el('div', { color: 'var(--text-muted)', fontSize: '13px' }, ['Unavailable (see warnings)']));
     } else w1.appendChild(buildBarGroup([
       { label: 'Active', value: u.active || 0, color: C.green },
       { label: 'Suspended', value: u.suspended || 0, color: C.yellow },
@@ -439,7 +444,7 @@
     // MFA Adoption
     var w2 = buildWidget('MFA Adoption');
     if (u.unavailable) {
-      w2.appendChild(el('div', { color: 'var(--text-muted)', fontSize: '13px' }, ['Unavailable: user records could not be read']));
+      w2.appendChild(el('div', { color: 'var(--text-muted)', fontSize: '13px' }, ['Unavailable (see warnings)']));
     } else {
       w2.appendChild(buildMFARing(u));
       if (u.unreadable) {
@@ -454,7 +459,7 @@
     var osMap = d.os_breakdown || {};
     var osKeys = Object.keys(osMap).sort(function(a, b) { return osMap[b] - osMap[a]; });
     if (d.unavailable) {
-      w3.appendChild(el('div', { color: 'var(--text-muted)', fontSize: '13px' }, ['Unavailable: device records could not be read']));
+      w3.appendChild(el('div', { color: 'var(--text-muted)', fontSize: '13px' }, ['Unavailable (see warnings)']));
     } else if (osKeys.length > 0) {
       var colorIdx = 0;
       var osItems = osKeys.map(function(k) {
@@ -471,7 +476,7 @@
     var w4 = buildWidget('Device Connectivity');
     var conn = d.connectivity || {};
     if (d.unavailable) {
-      w4.appendChild(el('div', { color: 'var(--text-muted)', fontSize: '13px' }, ['Unavailable: device records could not be read']));
+      w4.appendChild(el('div', { color: 'var(--text-muted)', fontSize: '13px' }, ['Unavailable (see warnings)']));
     } else w4.appendChild(buildSegBar([
       { label: 'Online', value: conn.online || 0, color: C.green },
       { label: 'Recent', value: conn.recent || 0, color: C.blue },
@@ -487,8 +492,9 @@
     // Events
     var w5 = buildWidget('Events (Last 24h)');
     var evStat = el('div', { className: 'event-stat' });
-    evStat.appendChild(el('div', { className: 'value' }, [fmtNum(e.last_24h || 0)]));
-    evStat.appendChild(el('div', { className: 'label' }, ['directory events in the last 24 hours']));
+    evStat.appendChild(el('div', { className: 'value' }, [e.unavailable ? 'n/a' : fmtNum(e.last_24h || 0)]));
+    evStat.appendChild(el('div', { className: 'label' }, [e.unavailable
+      ? 'directory events in the last 24 hours (count unavailable)' : 'directory events in the last 24 hours']));
     w5.appendChild(evStat);
     wg.appendChild(w5);
   }

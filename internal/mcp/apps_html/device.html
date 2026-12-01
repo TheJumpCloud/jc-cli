@@ -323,9 +323,13 @@
     });
   }
 
-  function renderGroups(groups) {
+  function renderGroups(groups, unavailable) {
     var root = document.getElementById("groups");
     clear(root);
+    if (unavailable) {
+      root.appendChild(el("div", { className: "empty", textContent: "Unavailable (see warnings)" }));
+      return;
+    }
     if (!groups || groups.length === 0) {
       root.appendChild(el("div", { className: "empty", textContent: "No group memberships." }));
       return;
@@ -339,7 +343,7 @@
     var root = document.getElementById("policies");
     clear(root);
     if (unavailable) {
-      root.appendChild(el("div", { className: "empty", textContent: "Unavailable: policy records could not be read." }));
+      root.appendChild(el("div", { className: "empty", textContent: "Unavailable (see warnings)" }));
       return;
     }
     if (!policies || policies.length === 0) {
@@ -355,7 +359,7 @@
     var tbody = el("tbody");
     policies.forEach(function(p){
       tbody.appendChild(el("tr", null, [
-        el("td", { textContent: p.name || (p.name_unavailable ? "(name could not be read)" : "(unnamed)") }),
+        el("td", { textContent: p.name || (p.name_unavailable ? "(name unavailable)" : "(unnamed)") }),
         el("td", { className: "mono", textContent: p.id || "" })
       ]));
     });
@@ -376,11 +380,11 @@
     var kv = el("dl", { className: "kv" });
     kv.appendChild(el("dt", { textContent: "Uptime" }));
     kv.appendChild(el("dd", { textContent: insights.uptime_unavailable
-      ? "Unavailable: record could not be read" : fmtUptime(insights.uptime_seconds) }));
+      ? "Unavailable (see warnings)" : fmtUptime(insights.uptime_seconds) }));
     var liu = insights.logged_in_users || [];
     kv.appendChild(el("dt", { textContent: "Sessions" }));
     if (insights.logged_in_users_unavailable) {
-      kv.appendChild(el("dd", { textContent: "Unavailable: records could not be read" }));
+      kv.appendChild(el("dd", { textContent: "Unavailable (see warnings)" }));
     } else if (liu.length === 0) {
       kv.appendChild(el("dd", { textContent: "—" }));
     } else {
@@ -397,7 +401,7 @@
       var unavailHeader = el("h3", { textContent: "Disks" });
       unavailHeader.style.marginTop = "12px";
       root.appendChild(unavailHeader);
-      root.appendChild(el("div", { className: "empty", textContent: "Unavailable: disk records could not be read." }));
+      root.appendChild(el("div", { className: "empty", textContent: "Unavailable (see warnings)" }));
     } else if (disks.length > 0) {
       var disksHeader = el("h3", { textContent: "Disks" });
       disksHeader.style.marginTop = "12px";
@@ -435,9 +439,13 @@
     }
   }
 
-  function renderEvents(events) {
+  function renderEvents(events, unavailable) {
     var root = document.getElementById("recent-events");
     clear(root);
+    if (unavailable) {
+      root.appendChild(el("div", { className: "empty", textContent: "Unavailable (see warnings)" }));
+      return;
+    }
     if (!events || events.length === 0) {
       root.appendChild(el("div", { className: "empty", textContent: "No recent activity in last 30 days." }));
       return;
@@ -478,10 +486,10 @@
 
     renderHeader(data.device || {}, data.status || {});
     renderDetails(data.device || {});
-    renderGroups(data.groups);
+    renderGroups(data.groups, data.groups_unavailable);
     renderPolicies(data.policies, data.policies_unavailable);
     renderSystemInsights(data.system_insights);
-    renderEvents(data.recent_events || []);
+    renderEvents(data.recent_events || [], data.recent_events_unavailable);
   }
 
   function showError(msg) {
