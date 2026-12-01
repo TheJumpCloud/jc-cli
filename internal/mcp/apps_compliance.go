@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"sort"
+	"strings"
 	"sync"
 	"time"
 
@@ -227,11 +228,15 @@ func fetchComplianceData(ctx context.Context) (*complianceData, error) {
 		data.Warnings = warnings
 	}
 
-	// If every section failed, the snapshot is useless — return an
-	// error so the chokepoint surfaces the failure clearly rather than
-	// shipping an empty card.
+	// Every section unavailable (a fetch failed, or every record was
+	// unreadable): keep the error rather than returning data with warnings.
+	// Unlike the dashboard, which still has independent resource counts and
+	// events to show, compliance has nothing but these three sections, so
+	// an all-"not available" card would be an empty page. The message
+	// carries every warning so the user sees which section failed and why,
+	// including the unreadable-record counts.
 	if data.MFA == nil && data.FDE == nil && data.Admins == nil {
-		return nil, fmt.Errorf("all compliance sub-fetches failed: %v", warnings)
+		return nil, fmt.Errorf("all compliance sub-fetches failed or were unreadable: %s", strings.Join(warnings, "; "))
 	}
 
 	return data, nil

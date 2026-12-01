@@ -337,3 +337,70 @@ func TestAppsRender_DeviceConnectivityUnknown(t *testing.T) {
 	}
 	mustShow(t, r, "policies", "(name could not be read)")
 }
+
+// A section whose fetch FAILED says Unavailable (or n/a), never the
+// empty-state text; a section fetched fine and empty still says none.
+func TestAppsRender_FailedFetchIsNotNone(t *testing.T) {
+	dev := map[string]any{"id": "d1", "hostname": "h"}
+	t.Run("device policies fetch failed", func(t *testing.T) {
+		r := renderApp(t, deviceHTML, map[string]any{"device": dev, "policies_unavailable": true})
+		mustShow(t, r, "policies", "Unavailable")
+		mustNotShow(t, r, "policies", "No policies applied.")
+	})
+	t.Run("device groups fetch failed", func(t *testing.T) {
+		r := renderApp(t, deviceHTML, map[string]any{"device": dev, "groups_unavailable": true})
+		mustShow(t, r, "groups", "Unavailable")
+		mustNotShow(t, r, "groups", "No group memberships.")
+	})
+	t.Run("device sessions, disks and uptime fetch failed", func(t *testing.T) {
+		r := renderApp(t, deviceHTML, map[string]any{"device": dev, "system_insights": map[string]any{
+			"logged_in_users_unavailable": true, "disks_unavailable": true, "uptime_unavailable": true}})
+		mustShow(t, r, "system-insights", "Sessions Unavailable", "Uptime Unavailable", "Disks", "Unavailable: disk records")
+		mustNotShow(t, r, "system-insights", "—")
+	})
+	t.Run("device empty but fetched still reads none", func(t *testing.T) {
+		r := renderApp(t, deviceHTML, map[string]any{"device": dev})
+		mustShow(t, r, "groups", "No group memberships.")
+		mustNotShow(t, r, "groups", "Unavailable")
+		mustShow(t, r, "policies", "No policies applied.")
+		mustNotShow(t, r, "policies", "Unavailable")
+		r = renderApp(t, deviceHTML, map[string]any{"device": dev, "system_insights": map[string]any{"uptime_seconds": 90000}})
+		mustShow(t, r, "system-insights", "Sessions —")
+		mustNotShow(t, r, "system-insights", "Unavailable")
+	})
+	user := map[string]any{"id": "u1", "username": "alice"}
+	t.Run("user ssh keys and groups fetch failed", func(t *testing.T) {
+		r := renderApp(t, userHTML, map[string]any{"user": user, "ssh_keys_unavailable": true, "groups_unavailable": true})
+		mustShow(t, r, "ssh-keys", "Unavailable")
+		mustNotShow(t, r, "ssh-keys", "No SSH keys.")
+		mustShow(t, r, "groups", "Unavailable")
+		mustNotShow(t, r, "groups", "No group memberships.")
+	})
+	t.Run("user empty but fetched still reads none", func(t *testing.T) {
+		r := renderApp(t, userHTML, map[string]any{"user": user})
+		mustShow(t, r, "ssh-keys", "No SSH keys.")
+		mustShow(t, r, "groups", "No group memberships.")
+		mustNotShow(t, r, "groups", "Unavailable")
+	})
+	t.Run("dashboard counts and events fetch failed", func(t *testing.T) {
+		r := renderApp(t, dashboardHTML, map[string]any{
+			"users": map[string]any{"total": 1}, "devices": map[string]any{"total": 1},
+			"resources": map[string]any{"user_groups_unavailable": true, "device_groups_unavailable": true,
+				"commands_unavailable": true, "policies_unavailable": true, "applications_unavailable": true},
+			"events": map[string]any{"unavailable": true},
+		})
+		mustShow(t, r, "stats-grid", "n/a User Groups", "n/a Device Groups", "n/a Commands", "n/a Policies", "n/a Applications")
+		mustNotShow(t, r, "stats-grid", "0 User Groups", "0 Device Groups", "0 Commands", "0 Policies", "0 Applications")
+		mustShow(t, r, "widgets-grid", "n/a")
+		mustNotShow(t, r, "widgets-grid", "0 directory events")
+	})
+	t.Run("dashboard zero counts fetched fine still read 0", func(t *testing.T) {
+		r := renderApp(t, dashboardHTML, map[string]any{
+			"users": map[string]any{"total": 1}, "devices": map[string]any{"total": 1},
+			"resources": map[string]any{}, "events": map[string]any{"last_24h": 0},
+		})
+		mustShow(t, r, "stats-grid", "0 User Groups", "0 Applications")
+		mustShow(t, r, "widgets-grid", "0 directory events")
+		mustNotShow(t, r, "widgets-grid", "n/a")
+	})
+}

@@ -38,10 +38,13 @@ type userViewArgs struct {
 // per-card UI, and a Warnings list when a sub-fetch failed but the
 // overall view is still useful.
 type userViewData struct {
-	User    userHeader       `json:"user"`
-	MFA     userMFA          `json:"mfa_enrollment"`
-	Groups  []usergroups.Ref `json:"groups"`
-	SSHKeys []userSSHKey     `json:"ssh_keys"`
+	User   userHeader       `json:"user"`
+	MFA    userMFA          `json:"mfa_enrollment"`
+	Groups []usergroups.Ref `json:"groups"`
+	// GroupsUnavailable: the group lookup failed, so an empty Groups means
+	// "unknown", not "no memberships".
+	GroupsUnavailable bool         `json:"groups_unavailable,omitempty"`
+	SSHKeys           []userSSHKey `json:"ssh_keys"`
 	// SSHKeysUnavailable: key records came back but none could be read,
 	// so an empty SSHKeys means "unknown", not "no keys".
 	SSHKeysUnavailable bool              `json:"ssh_keys_unavailable,omitempty"`
@@ -181,6 +184,9 @@ func fetchUserViewData(ctx context.Context, args userViewArgs) (*userViewData, e
 		v2, err := newV2ClientFunc()
 		if err != nil {
 			addWarning(fmt.Sprintf("v2 client: %v", err))
+			mu.Lock()
+			data.GroupsUnavailable = true
+			mu.Unlock()
 			return
 		}
 		// User → user_group uses the membership endpoint, not graph
@@ -193,9 +199,16 @@ func fetchUserViewData(ctx context.Context, args userViewArgs) (*userViewData, e
 			// section in this view: one failed lookup must not fail the
 			// whole record.
 			addWarning(gerr.Error())
+			mu.Lock()
+			data.GroupsUnavailable = true
+			mu.Unlock()
 			return
 		}
+		// Resolve returns a nil slice with a nil error only when the
+		// membership list itself could not be fetched (it has already warned);
+		// a successful empty lookup is a non-nil empty slice.
 		mu.Lock()
+		data.GroupsUnavailable = groups == nil
 		data.Groups = groups
 		mu.Unlock()
 	}()
@@ -207,6 +220,9 @@ func fetchUserViewData(ctx context.Context, args userViewArgs) (*userViewData, e
 		result, err := v1.ListAll(ctx, "/systemusers/"+id+"/sshkeys", api.ListOptions{})
 		if err != nil {
 			addWarning(fmt.Sprintf("ssh keys: %v", err))
+			mu.Lock()
+			data.SSHKeysUnavailable = true
+			mu.Unlock()
 			return
 		}
 		keys := make([]userSSHKey, 0, len(result.Data))

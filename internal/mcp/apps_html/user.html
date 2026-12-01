@@ -231,9 +231,13 @@
     }
   }
 
-  function renderGroups(groups) {
+  function renderGroups(groups, unavailable) {
     var root = document.getElementById("groups");
     clear(root);
+    if (unavailable) {
+      root.appendChild(el("div", { className: "empty", textContent: "Unavailable: group lookup failed." }));
+      return;
+    }
     if (!groups || groups.length === 0) {
       root.appendChild(el("div", { className: "empty", textContent: "No group memberships." }));
       return;
@@ -323,7 +327,7 @@
     // mfa_enrollment, not mfa: users_get uses `mfa` for a different shape,
     // so this projection renamed its block to stop the two colliding.
     renderHeader(data.user || {}, data.mfa_enrollment || {});
-    renderGroups(data.groups);
+    renderGroups(data.groups, data.groups_unavailable);
     renderSSHKeys(data.ssh_keys, data.ssh_keys_unavailable);
     renderEvents(data.recent_events || []);
   }

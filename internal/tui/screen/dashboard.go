@@ -108,8 +108,12 @@ type deviceAggregation struct {
 	Online   int            // lastContact < 1h
 	Recent   int            // lastContact < 24h
 	Stale    int            // lastContact < 7d
-	Offline  int            // lastContact >= 7d
+	Offline  int            // lastContact >= 7d, or never contacted
 	Total    int
+	// BadLastContact counts devices whose lastContact is present but does
+	// not parse; they are left out of the connectivity buckets rather than
+	// called Offline.
+	BadLastContact int
 }
 
 // policyComplianceAgg holds aggregated policy compliance status counts.
@@ -532,8 +536,10 @@ func (d *DashboardScreen) cardColor(key string, fallback lipgloss.Color) lipglos
 			}
 		}
 	case "devices":
-		if d.deviceAgg != nil && d.deviceAgg.Total > 0 {
-			offlinePct := float64(d.deviceAgg.Offline) / float64(d.deviceAgg.Total) * 100
+		// Devices with an unparsable lastContact have no connectivity bucket.
+		if d.deviceAgg != nil && d.deviceAgg.Total-d.deviceAgg.BadLastContact > 0 {
+			known := d.deviceAgg.Total - d.deviceAgg.BadLastContact
+			offlinePct := float64(d.deviceAgg.Offline) / float64(known) * 100
 			if offlinePct > 50 {
 				return style.ColorError
 			}
@@ -906,6 +912,9 @@ func (d *DashboardScreen) renderRightWidgets(columns int) string {
 				},
 			}
 			sb.WriteString(chart.View())
+			if n := d.deviceAgg.BadLastContact; n > 0 {
+				fmt.Fprintf(&sb, "\n  %d of %d devices have a last-contact time that could not be parsed (not counted above)", n, d.deviceAgg.Total)
+			}
 		}
 		sb.WriteString("\n")
 	}
@@ -1079,7 +1088,12 @@ func aggregateDevices(data []json.RawMessage, now time.Time) (*deviceAggregation
 				continue
 			}
 		}
-		agg.Offline++
+		if dev.LastContact == "" {
+			agg.Offline++ // never contacted
+		} else {
+			// Present but unparsable is drift: count it, don't call it Offline.
+			agg.BadLastContact++
+		}
 	}
 	return agg, nil
 }
