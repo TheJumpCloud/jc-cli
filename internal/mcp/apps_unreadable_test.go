@@ -794,3 +794,32 @@ func TestFetchDeviceViewData_PolicyCatalogFailureFlagsNames(t *testing.T) {
 		t.Errorf("policies = %+v warnings = %v", data.Policies, data.Warnings)
 	}
 }
+
+// Sweep of #205: the devices fetch failing while users succeed must show the
+// devices section as unavailable (n/a), not 0 devices.
+func TestDashboard_DevicesFetchFailureMarksUnavailable(t *testing.T) {
+	setupToolTest(t)
+	inner := dashboardServer(t, []map[string]any{{"username": "a", "activated": true}}, []map[string]any{}, 0).Config.Handler
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/systems" {
+			w.WriteHeader(403) // not retried
+			return
+		}
+		inner.ServeHTTP(w, r)
+	}))
+	t.Cleanup(ts.Close)
+	overrideV1ClientForTest(t, ts.URL)
+	overrideV2ClientForTest(t, ts.URL)
+	overrideInsightsClientForTest(t, ts.URL)
+
+	data, err := fetchDashboardData(context.Background())
+	if err != nil {
+		t.Fatalf("users loaded, dashboard must render: %v", err)
+	}
+	if !data.Devices.Unavailable || data.Users.Unavailable {
+		t.Errorf("devices=%+v users=%+v", data.Devices, data.Users)
+	}
+	if !hasWarning(data.Warnings, "listing devices") {
+		t.Errorf("missing fetch error: %v", data.Warnings)
+	}
+}
