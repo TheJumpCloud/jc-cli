@@ -207,7 +207,7 @@ func TestAppsRender_UnreadableIsNotNone(t *testing.T) {
 			"devices": map[string]any{"unreadable": 1, "unavailable": true, "os_breakdown": map[string]int{}},
 		})
 		mustShow(t, r, "stats-grid", "n/a")
-		mustShow(t, r, "widgets-grid", "Unavailable: user data could not be loaded (see warnings)", "Unavailable: device data could not be loaded (see warnings)")
+		mustShow(t, r, "widgets-grid", "Unavailable (see warnings)", "Unavailable (see warnings)")
 	})
 	t.Run("dashboard partial read says so", func(t *testing.T) {
 		r := renderApp(t, dashboardHTML, map[string]any{
@@ -253,13 +253,13 @@ func TestAppsRender_UnreadableIsNotNone(t *testing.T) {
 			"policies_unavailable": true,
 			"system_insights":      map[string]any{"logged_in_users_unavailable": true, "disks_unavailable": true},
 		})
-		mustShow(t, r, "policies", "Unavailable: policies could not be loaded (see warnings).")
+		mustShow(t, r, "policies", "Unavailable (see warnings)")
 		mustNotShow(t, r, "policies", "No policies applied.")
-		mustShow(t, r, "system-insights", "Unavailable (see warnings)", "Unavailable: disks could not be loaded (see warnings).")
+		mustShow(t, r, "system-insights", "Unavailable (see warnings)", "Unavailable (see warnings)")
 	})
 	t.Run("user all ssh keys unreadable shows Unavailable", func(t *testing.T) {
 		r := renderApp(t, userHTML, map[string]any{"user": map[string]any{"id": "u1", "username": "alice"}, "ssh_keys_unavailable": true})
-		mustShow(t, r, "ssh-keys", "Unavailable: SSH keys could not be loaded (see warnings).")
+		mustShow(t, r, "ssh-keys", "Unavailable (see warnings)")
 		mustNotShow(t, r, "ssh-keys", "No SSH keys.")
 	})
 	t.Run("insights all unreadable shows Unavailable, not no events", func(t *testing.T) {
@@ -355,7 +355,7 @@ func TestAppsRender_FailedFetchIsNotNone(t *testing.T) {
 	t.Run("device sessions, disks and uptime fetch failed", func(t *testing.T) {
 		r := renderApp(t, deviceHTML, map[string]any{"device": dev, "system_insights": map[string]any{
 			"logged_in_users_unavailable": true, "disks_unavailable": true, "uptime_unavailable": true}})
-		mustShow(t, r, "system-insights", "Sessions Unavailable", "Uptime Unavailable", "Disks", "Unavailable: disks could not be loaded")
+		mustShow(t, r, "system-insights", "Sessions Unavailable", "Uptime Unavailable", "Disks", "Unavailable (see warnings)")
 		mustNotShow(t, r, "system-insights", "—")
 	})
 	t.Run("device empty but fetched still reads none", func(t *testing.T) {

@@ -432,7 +432,7 @@
     // User Status
     var w1 = buildWidget('User Status');
     if (u.unavailable) {
-      w1.appendChild(el('div', { color: 'var(--text-muted)', fontSize: '13px' }, ['Unavailable: user data could not be loaded (see warnings)']));
+      w1.appendChild(el('div', { color: 'var(--text-muted)', fontSize: '13px' }, ['Unavailable (see warnings)']));
     } else w1.appendChild(buildBarGroup([
       { label: 'Active', value: u.active || 0, color: C.green },
       { label: 'Suspended', value: u.suspended || 0, color: C.yellow },
@@ -444,7 +444,7 @@
     // MFA Adoption
     var w2 = buildWidget('MFA Adoption');
     if (u.unavailable) {
-      w2.appendChild(el('div', { color: 'var(--text-muted)', fontSize: '13px' }, ['Unavailable: user data could not be loaded (see warnings)']));
+      w2.appendChild(el('div', { color: 'var(--text-muted)', fontSize: '13px' }, ['Unavailable (see warnings)']));
     } else {
       w2.appendChild(buildMFARing(u));
       if (u.unreadable) {
@@ -459,7 +459,7 @@
     var osMap = d.os_breakdown || {};
     var osKeys = Object.keys(osMap).sort(function(a, b) { return osMap[b] - osMap[a]; });
     if (d.unavailable) {
-      w3.appendChild(el('div', { color: 'var(--text-muted)', fontSize: '13px' }, ['Unavailable: device data could not be loaded (see warnings)']));
+      w3.appendChild(el('div', { color: 'var(--text-muted)', fontSize: '13px' }, ['Unavailable (see warnings)']));
     } else if (osKeys.length > 0) {
       var colorIdx = 0;
       var osItems = osKeys.map(function(k) {
@@ -476,7 +476,7 @@
     var w4 = buildWidget('Device Connectivity');
     var conn = d.connectivity || {};
     if (d.unavailable) {
-      w4.appendChild(el('div', { color: 'var(--text-muted)', fontSize: '13px' }, ['Unavailable: device data could not be loaded (see warnings)']));
+      w4.appendChild(el('div', { color: 'var(--text-muted)', fontSize: '13px' }, ['Unavailable (see warnings)']));
     } else w4.appendChild(buildSegBar([
       { label: 'Online', value: conn.online || 0, color: C.green },
       { label: 'Recent', value: conn.recent || 0, color: C.blue },

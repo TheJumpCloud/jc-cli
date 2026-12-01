@@ -151,7 +151,7 @@ func TestFetchComplianceData_AllFetchesFailedIsAnError(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "all compliance sub-fetches failed or were unreadable") {
 		t.Fatalf("want the all-unavailable error, got %v", err)
 	}
-	for _, s := range []string{"users", "devices", "admins"} {
+	for _, s := range []string{"listing users:", "listing devices:", "listing admins:"} {
 		if !strings.Contains(err.Error(), s) {
 			t.Errorf("error must name the %s failure: %v", s, err)
 		}

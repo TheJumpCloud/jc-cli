@@ -327,7 +327,7 @@
     var root = document.getElementById("groups");
     clear(root);
     if (unavailable) {
-      root.appendChild(el("div", { className: "empty", textContent: "Unavailable: group lookup failed." }));
+      root.appendChild(el("div", { className: "empty", textContent: "Unavailable (see warnings)" }));
       return;
     }
     if (!groups || groups.length === 0) {
@@ -343,7 +343,7 @@
     var root = document.getElementById("policies");
     clear(root);
     if (unavailable) {
-      root.appendChild(el("div", { className: "empty", textContent: "Unavailable: policies could not be loaded (see warnings)." }));
+      root.appendChild(el("div", { className: "empty", textContent: "Unavailable (see warnings)" }));
       return;
     }
     if (!policies || policies.length === 0) {
@@ -401,7 +401,7 @@
       var unavailHeader = el("h3", { textContent: "Disks" });
       unavailHeader.style.marginTop = "12px";
       root.appendChild(unavailHeader);
-      root.appendChild(el("div", { className: "empty", textContent: "Unavailable: disks could not be loaded (see warnings)." }));
+      root.appendChild(el("div", { className: "empty", textContent: "Unavailable (see warnings)" }));
     } else if (disks.length > 0) {
       var disksHeader = el("h3", { textContent: "Disks" });
       disksHeader.style.marginTop = "12px";
