@@ -407,7 +407,8 @@
     var grid = document.getElementById('stats-grid');
     clearChildren(grid);
     var cards = [
-      [u.unavailable ? 'n/a' : (u.total || 0), 'Users'], [d.unavailable ? 'n/a' : (d.total || 0), 'Devices'],
+      [u.unavailable ? 'n/a' : (u.total || 0), 'Users' + (u.unreadable && !u.unavailable ? ' (+' + u.unreadable + ' unreadable)' : '')],
+      [d.unavailable ? 'n/a' : (d.total || 0), 'Devices' + (d.unreadable && !d.unavailable ? ' (+' + d.unreadable + ' unreadable)' : '')],
       [r.user_groups || 0, 'User Groups'], [r.device_groups || 0, 'Device Groups'],
       [r.commands || 0, 'Commands'], [r.policies || 0, 'Policies'],
       [r.applications || 0, 'Applications']
@@ -433,7 +434,13 @@
     var w2 = buildWidget('MFA Adoption');
     if (u.unavailable) {
       w2.appendChild(el('div', { color: 'var(--text-muted)', fontSize: '13px' }, ['Unavailable: user records could not be read']));
-    } else w2.appendChild(buildMFARing(u));
+    } else {
+      w2.appendChild(buildMFARing(u));
+      if (u.unreadable) {
+        w2.appendChild(el('div', { color: 'var(--text-muted)', fontSize: '12px' },
+          [u.unreadable + ' user records could not be read; MFA adoption is incomplete.']));
+      }
+    }
     wg.appendChild(w2);
 
     // Device OS

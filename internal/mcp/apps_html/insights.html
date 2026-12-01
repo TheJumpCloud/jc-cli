@@ -284,6 +284,10 @@
   function renderChart(data) {
     var root = document.getElementById("chart");
     clear(root);
+    if (data.events_unavailable) {
+      root.appendChild(el("div", { className: "chart-empty", textContent: "Unavailable: event records could not be read." }));
+      return;
+    }
     if (!data.bins || data.bins.length === 0) {
       root.appendChild(el("div", { className: "chart-empty", textContent: "No events in this window." }));
       return;
@@ -335,6 +339,10 @@
   function renderTopUsers(data) {
     var root = document.getElementById("top-users");
     clear(root);
+    if (data.events_unavailable) {
+      root.appendChild(el("div", { className: "chart-empty", textContent: "Unavailable: event records could not be read." }));
+      return;
+    }
     if (!data.top_users || data.top_users.length === 0) {
       root.appendChild(el("div", { className: "chart-empty", textContent: "No user activity." }));
       return;
@@ -355,7 +363,7 @@
     var warn = document.getElementById("warnings");
     if (data.warnings && data.warnings.length) {
       warn.textContent = data.warnings.join(" ");
-      warn.style.display = "";
+      warn.style.display = "block"; // CSS hides #warnings; "" would keep it hidden
     } else {
       warn.style.display = "none";
     }
@@ -373,7 +381,7 @@
     document.getElementById("loading").style.display = "none";
     var e = document.getElementById("error");
     e.textContent = msg;
-    e.style.display = "";
+    e.style.display = "block"; // CSS hides #error; "" would keep it hidden
   }
 
   function collectFilters() {

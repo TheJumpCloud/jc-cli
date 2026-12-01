@@ -631,3 +631,50 @@ func TestDashboard_FetchErrorPlusUnreadableUsersStillRenders(t *testing.T) {
 		t.Errorf("the commands fetch error must still be reported: %v", data.Warnings)
 	}
 }
+
+// Review 2: every event unreadable (or with an unparsable timestamp) is
+// unavailable, not "no events"; empty timestamps alone are a normal "none".
+func TestFetchInsightsViewData_EventsUnavailable(t *testing.T) {
+	setupToolTest(t)
+	origNow := nowFunc
+	nowFunc = func() time.Time { return time.Date(2026, 4, 24, 12, 0, 0, 0, time.UTC) }
+	t.Cleanup(func() { nowFunc = origNow })
+	run := func(events []map[string]any) *insightsViewData {
+		ts := startInsightsServer(t, events)
+		t.Cleanup(ts.Close)
+		overrideInsightsClientForTest(t, ts.URL)
+		data, err := fetchInsightsViewData(context.Background(), insightsViewArgs{Last: "24h"})
+		if err != nil {
+			t.Fatalf("fetch: %v", err)
+		}
+		return data
+	}
+	if d := run([]map[string]any{{"timestamp": 5}, {"timestamp": "yesterday"}}); !d.EventsUnavailable {
+		t.Errorf("all unreadable/unparsable must be unavailable: %+v", d)
+	}
+	if d := run([]map[string]any{{"timestamp": "2026-04-24T11:30:00Z"}, {"timestamp": 5}}); d.EventsUnavailable {
+		t.Error("a partial read is not unavailable")
+	}
+	if d := run([]map[string]any{{"timestamp": ""}, {"event_type": "x"}}); d.EventsUnavailable || len(d.Warnings) != 0 {
+		t.Errorf("empty timestamps are a normal skip: %+v", d)
+	}
+}
+
+// Review 2: an unreadable uptime record is disclosed, not shown as "—".
+func TestFetchDeviceViewData_UnreadableUptimeWarns(t *testing.T) {
+	setupToolTest(t)
+	device := map[string]any{"_id": "bb11cc22dd33ee44ff550001", "hostname": "alice-mbp", "os": "Mac OS X"}
+	ts := startDeviceViewServer(t, device, nil, nil, []map[string]any{}, []map[string]any{},
+		[]map[string]any{{"total_seconds": "long"}}, []map[string]any{}, []map[string]any{}, []map[string]any{})
+	t.Cleanup(ts.Close)
+	overrideV1ClientForTest(t, ts.URL)
+	overrideV2ClientForTest(t, ts.URL)
+	overrideInsightsClientForTest(t, ts.URL)
+	data, err := fetchDeviceViewData(context.Background(), deviceViewArgs{Device: "alice-mbp"})
+	if err != nil {
+		t.Fatalf("fetch: %v", err)
+	}
+	if !hasWarning(data.Warnings, "uptime:", "could not be read") {
+		t.Errorf("missing uptime warning: %v", data.Warnings)
+	}
+}

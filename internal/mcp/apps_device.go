@@ -350,7 +350,9 @@ func fetchDeviceViewData(ctx context.Context, args deviceViewArgs) (*deviceViewD
 			var row struct {
 				TotalSeconds int64 `json:"total_seconds"`
 			}
-			if err := json.Unmarshal(up.Data[0], &row); err == nil {
+			if err := json.Unmarshal(up.Data[0], &row); err != nil {
+				addWarning("uptime: the uptime record could not be read")
+			} else {
 				insights.UptimeSeconds = row.TotalSeconds
 			}
 		}

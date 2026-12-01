@@ -468,7 +468,7 @@
     var warn = document.getElementById("warnings");
     if (data.warnings && data.warnings.length) {
       warn.textContent = data.warnings.join(" ");
-      warn.style.display = "";
+      warn.style.display = "block"; // CSS hides #warnings; "" would keep it hidden
     } else {
       warn.style.display = "none";
     }
@@ -485,7 +485,7 @@
     document.getElementById("loading").style.display = "none";
     var e = document.getElementById("error");
     e.textContent = msg;
-    e.style.display = "";
+    e.style.display = "block"; // CSS hides #error; "" would keep it hidden
   }
 
   // Identifier carries through refresh — captured from the first payload's
