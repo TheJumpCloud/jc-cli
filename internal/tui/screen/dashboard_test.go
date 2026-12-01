@@ -876,3 +876,16 @@ func TestDashboardScreen_CardColorDevicesLeavesOutBadLastContact(t *testing.T) {
 		t.Errorf("cardColor = %v, want amber", c)
 	}
 }
+
+// The connectivity widget says how many devices it left out.
+func TestDashboardScreen_ConnectivityWidgetShowsBadLastContact(t *testing.T) {
+	d := NewDashboardScreen()
+	d.Init()
+	d.Update(tea.WindowSizeMsg{Width: 120, Height: 40})
+	d.loading[wkDeviceList] = false
+	d.deviceAgg = &deviceAggregation{Online: 1, BadLastContact: 2, Total: 3}
+	out := d.renderRightWidgets(1)
+	if !strings.Contains(out, "2 of 3 devices have a last-contact time that could not be parsed") {
+		t.Errorf("connectivity widget does not disclose the unparsable devices:\n%s", out)
+	}
+}

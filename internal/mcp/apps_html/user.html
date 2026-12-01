@@ -251,7 +251,7 @@
     var root = document.getElementById("ssh-keys");
     clear(root);
     if (unavailable) {
-      root.appendChild(el("div", { className: "empty", textContent: "Unavailable: SSH key records could not be read." }));
+      root.appendChild(el("div", { className: "empty", textContent: "Unavailable: SSH keys could not be loaded (see warnings)." }));
       return;
     }
     if (!keys || keys.length === 0) {

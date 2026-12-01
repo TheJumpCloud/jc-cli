@@ -207,7 +207,7 @@ func TestAppsRender_UnreadableIsNotNone(t *testing.T) {
 			"devices": map[string]any{"unreadable": 1, "unavailable": true, "os_breakdown": map[string]int{}},
 		})
 		mustShow(t, r, "stats-grid", "n/a")
-		mustShow(t, r, "widgets-grid", "Unavailable: user records could not be read", "Unavailable: device records could not be read")
+		mustShow(t, r, "widgets-grid", "Unavailable: user data could not be loaded (see warnings)", "Unavailable: device data could not be loaded (see warnings)")
 	})
 	t.Run("dashboard partial read says so", func(t *testing.T) {
 		r := renderApp(t, dashboardHTML, map[string]any{
@@ -253,13 +253,13 @@ func TestAppsRender_UnreadableIsNotNone(t *testing.T) {
 			"policies_unavailable": true,
 			"system_insights":      map[string]any{"logged_in_users_unavailable": true, "disks_unavailable": true},
 		})
-		mustShow(t, r, "policies", "Unavailable: policy records could not be read.")
+		mustShow(t, r, "policies", "Unavailable: policies could not be loaded (see warnings).")
 		mustNotShow(t, r, "policies", "No policies applied.")
-		mustShow(t, r, "system-insights", "Unavailable: records could not be read", "Unavailable: disk records could not be read.")
+		mustShow(t, r, "system-insights", "Unavailable (see warnings)", "Unavailable: disks could not be loaded (see warnings).")
 	})
 	t.Run("user all ssh keys unreadable shows Unavailable", func(t *testing.T) {
 		r := renderApp(t, userHTML, map[string]any{"user": map[string]any{"id": "u1", "username": "alice"}, "ssh_keys_unavailable": true})
-		mustShow(t, r, "ssh-keys", "Unavailable: SSH key records could not be read.")
+		mustShow(t, r, "ssh-keys", "Unavailable: SSH keys could not be loaded (see warnings).")
 		mustNotShow(t, r, "ssh-keys", "No SSH keys.")
 	})
 	t.Run("insights all unreadable shows Unavailable, not no events", func(t *testing.T) {
@@ -295,7 +295,7 @@ func TestAppsRender_ReviewThree(t *testing.T) {
 		r := renderApp(t, deviceHTML, map[string]any{
 			"device": map[string]any{"id": "d1", "hostname": "h"}, "system_insights": map[string]any{"uptime_unavailable": true},
 		})
-		mustShow(t, r, "system-insights", "Unavailable: record could not be read")
+		mustShow(t, r, "system-insights", "Unavailable (see warnings)")
 		mustNotShow(t, r, "system-insights", "No system-insights data")
 	})
 	t.Run("device policy whose name record was unreadable", func(t *testing.T) {
@@ -303,7 +303,7 @@ func TestAppsRender_ReviewThree(t *testing.T) {
 			"device":   map[string]any{"id": "d1", "hostname": "h"},
 			"policies": []any{map[string]any{"id": "p1", "name_unavailable": true}, map[string]any{"id": "p2"}},
 		})
-		mustShow(t, r, "policies", "(name could not be read)", "(unnamed)")
+		mustShow(t, r, "policies", "(name unavailable)", "(unnamed)")
 	})
 	t.Run("dashboard widgets disclose partial reads and bad last-contact times", func(t *testing.T) {
 		r := renderApp(t, dashboardHTML, map[string]any{
@@ -335,7 +335,7 @@ func TestAppsRender_DeviceConnectivityUnknown(t *testing.T) {
 	if !found {
 		t.Errorf("unknown connectivity must render as such, got %+v", r)
 	}
-	mustShow(t, r, "policies", "(name could not be read)")
+	mustShow(t, r, "policies", "(name unavailable)")
 }
 
 // A section whose fetch FAILED says Unavailable (or n/a), never the
@@ -355,7 +355,7 @@ func TestAppsRender_FailedFetchIsNotNone(t *testing.T) {
 	t.Run("device sessions, disks and uptime fetch failed", func(t *testing.T) {
 		r := renderApp(t, deviceHTML, map[string]any{"device": dev, "system_insights": map[string]any{
 			"logged_in_users_unavailable": true, "disks_unavailable": true, "uptime_unavailable": true}})
-		mustShow(t, r, "system-insights", "Sessions Unavailable", "Uptime Unavailable", "Disks", "Unavailable: disk records")
+		mustShow(t, r, "system-insights", "Sessions Unavailable", "Uptime Unavailable", "Disks", "Unavailable: disks could not be loaded")
 		mustNotShow(t, r, "system-insights", "—")
 	})
 	t.Run("device empty but fetched still reads none", func(t *testing.T) {
