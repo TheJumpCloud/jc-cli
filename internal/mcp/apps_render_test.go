@@ -21,8 +21,36 @@ const src = fs.readFileSync(html, 'utf8');
 const scripts = [...src.matchAll(/<script>([\s\S]*?)<\/script>/g)].map((m) => m[1]);
 const page = scripts[scripts.length - 1];
 const style = (src.match(/<style>([\s\S]*?)<\/style>/) || [, ''])[1];
-// ids whose stylesheet rule hides them until script sets display explicitly
-const cssHidden = new Set([...style.matchAll(/#([\w-]+)\s*\{[^}]*display:\s*none/g)].map((m) => m[1]));
+// ids a stylesheet rule hides (also inside grouped selectors) until script
+// sets display explicitly
+const cssHidden = new Set();
+for (const m of style.matchAll(/([^{}]+)\{([^}]*)\}/g)) {
+  if (!/display:\s*none/.test(m[2])) continue;
+  for (const sel of m[1].split(',')) {
+    const id = sel.trim().match(/^#([\w-]+)$/);
+    if (id) cssHidden.add(id[1]);
+  }
+}
+// The static markup: each id's ancestor ids, and ids hidden by an inline
+// style="display:none", so a hidden container hides everything inside it.
+const ancestors = {};
+const inlineHidden = new Set();
+const markup = src.replace(/<script>[\s\S]*?<\/script>/g, '').replace(/<style>[\s\S]*?<\/style>/g, '');
+const voidTags = new Set(['br', 'hr', 'img', 'input', 'meta', 'link', 'source', 'wbr', 'col', 'area', 'base', 'embed', 'param', 'track']);
+const stack = [];
+for (const m of markup.matchAll(/<(\/?)([a-zA-Z][\w-]*)([^>]*?)(\/?)>/g)) {
+  const [, close, tag, attrs, selfClose] = m;
+  if (close) {
+    for (let i = stack.length - 1; i >= 0; i--) if (stack[i].tag === tag) { stack.length = i; break; }
+    continue;
+  }
+  const idm = attrs.match(/\bid="([^"]+)"/);
+  if (idm) {
+    ancestors[idm[1]] = stack.filter((e) => e.id).map((e) => e.id);
+    if (/style="[^"]*display:\s*none/.test(attrs)) inlineHidden.add(idm[1]);
+  }
+  if (!voidTags.has(tag.toLowerCase()) && !selfClose) stack.push({ tag, id: idm ? idm[1] : null });
+}
 
 class Node {
   constructor(tag, id) { this.tag = tag; this.id = id || ''; this.children = []; this.parent = null;
@@ -68,10 +96,21 @@ for (let i = 1; i < payloads.length; i++) {
   document.getElementById('refresh-btn').on.click({ preventDefault() {} });
   await new Promise((res) => setTimeout(res, 0));
 }
-const visible = (n) => n.style.display === 'none' ? false
-  : (n.style.display === '' || n.style.display === undefined) ? !cssHidden.has(n.id) : true;
+// selfVisible: the element's own display, given the inline style it started
+// with (untouched by script), what script set, and the stylesheet.
+const selfVisible = (id) => {
+  const n = byId[id];
+  const d = n ? n.style.display : undefined;
+  if (d === undefined) return !cssHidden.has(id) && !inlineHidden.has(id);
+  if (d === 'none') return false;
+  if (d === '') return !cssHidden.has(id); // clearing the inline style leaves the CSS rule
+  return true;
+};
+const visible = (id) => selfVisible(id) && (ancestors[id] || []).every(selfVisible);
 const out = {};
-for (const [id, n] of Object.entries(byId)) out[id] = { visible: visible(n), text: n.textContent.replace(/\s+/g, ' ').trim() };
+for (const id of new Set([...Object.keys(byId), ...Object.keys(ancestors)])) {
+  out[id] = { visible: visible(id), text: byId[id] ? byId[id].textContent.replace(/\s+/g, ' ').trim() : '' };
+}
 console.log(JSON.stringify(out));
 })().catch((e) => { console.error(e); process.exit(1); });
 `
@@ -198,8 +237,11 @@ func TestAppsRender_UnreadableIsNotNone(t *testing.T) {
 			"passwords": map[string]any{"total": 1, "buckets": []any{map[string]any{"label": "<30d", "count": 9}}},
 			"admins":    map[string]any{"total": 1, "list": []any{map[string]any{"email": "old@x.com"}}},
 		}
-		r := renderApp(t, complianceHTML, good, map[string]any{"warnings": []string{"all unreadable"}, "fde": map[string]any{"total": 0}})
+		r := renderApp(t, complianceHTML, good, map[string]any{"warnings": []string{"all unreadable"}})
 		mustShow(t, r, "mfa-summary", "MFA data not available.")
+		mustShow(t, r, "fde-summary", "Device encryption data not available.")
+		mustNotShow(t, r, "fde-unencrypted", "old-host")
+		mustNotShow(t, r, "fde-by-os", "Mac OS X")
 		mustNotShow(t, r, "mfa-without", "bob")
 		mustNotShow(t, r, "password-histogram", "9")
 		mustNotShow(t, r, "admin-list", "old@x.com")
@@ -245,4 +287,32 @@ func TestAppsRender_ErrorIsVisible(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestAppsRender_ReviewThree(t *testing.T) {
+	t.Run("device unreadable uptime shows Unavailable, not missing data", func(t *testing.T) {
+		r := renderApp(t, deviceHTML, map[string]any{
+			"device": map[string]any{"id": "d1", "hostname": "h"}, "system_insights": map[string]any{"uptime_unavailable": true},
+		})
+		mustShow(t, r, "system-insights", "Unavailable: record could not be read")
+		mustNotShow(t, r, "system-insights", "No system-insights data")
+	})
+	t.Run("device policy whose name record was unreadable", func(t *testing.T) {
+		r := renderApp(t, deviceHTML, map[string]any{
+			"device":   map[string]any{"id": "d1", "hostname": "h"},
+			"policies": []any{map[string]any{"id": "p1", "name_unavailable": true}, map[string]any{"id": "p2"}},
+		})
+		mustShow(t, r, "policies", "(name could not be read)", "(unnamed)")
+	})
+	t.Run("dashboard widgets disclose partial reads and bad last-contact times", func(t *testing.T) {
+		r := renderApp(t, dashboardHTML, map[string]any{
+			"users":   map[string]any{"total": 1, "active": 1, "unreadable": 1},
+			"devices": map[string]any{"total": 2, "unreadable": 1, "bad_last_contact": 1, "os_breakdown": map[string]int{"Mac OS X": 2}},
+		})
+		mustShow(t, r, "widgets-grid",
+			"1 user records could not be read; status counts are incomplete.",
+			"1 device records could not be read; the OS breakdown is incomplete.",
+			"1 device records could not be read; connectivity is incomplete.",
+			"1 devices have a last-contact time that could not be parsed")
+	})
 }

@@ -353,7 +353,7 @@
     var tbody = el("tbody");
     policies.forEach(function(p){
       tbody.appendChild(el("tr", null, [
-        el("td", { textContent: p.name || "(unnamed)" }),
+        el("td", { textContent: p.name || (p.name_unavailable ? "(name could not be read)" : "(unnamed)") }),
         el("td", { className: "mono", textContent: p.id || "" })
       ]));
     });
@@ -373,7 +373,8 @@
     // Uptime + logged-in users in a compact key-value block.
     var kv = el("dl", { className: "kv" });
     kv.appendChild(el("dt", { textContent: "Uptime" }));
-    kv.appendChild(el("dd", { textContent: fmtUptime(insights.uptime_seconds) }));
+    kv.appendChild(el("dd", { textContent: insights.uptime_unavailable
+      ? "Unavailable: record could not be read" : fmtUptime(insights.uptime_seconds) }));
     var liu = insights.logged_in_users || [];
     kv.appendChild(el("dt", { textContent: "Sessions" }));
     if (insights.logged_in_users_unavailable) {

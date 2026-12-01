@@ -419,6 +419,11 @@
     var wg = document.getElementById('widgets-grid');
     clearChildren(wg);
 
+    // partialNote discloses, inside a widget, records left out of it.
+    function partialNote(w, n, what) {
+      if (n) w.appendChild(el('div', { color: 'var(--text-muted)', fontSize: '12px' }, [n + ' ' + what]));
+    }
+
     // User Status
     var w1 = buildWidget('User Status');
     if (u.unavailable) {
@@ -428,6 +433,7 @@
       { label: 'Suspended', value: u.suspended || 0, color: C.yellow },
       { label: 'Locked', value: u.locked || 0, color: C.red }
     ], u.total || 1));
+    if (!u.unavailable) partialNote(w1, u.unreadable, 'user records could not be read; status counts are incomplete.');
     wg.appendChild(w1);
 
     // MFA Adoption
@@ -458,6 +464,7 @@
     } else {
       w3.appendChild(el('div', { color: 'var(--text-muted)', fontSize: '13px' }, ['No devices']));
     }
+    if (!d.unavailable) partialNote(w3, d.unreadable, 'device records could not be read; the OS breakdown is incomplete.');
     wg.appendChild(w3);
 
     // Device Connectivity
@@ -471,6 +478,10 @@
       { label: 'Stale', value: conn.stale || 0, color: C.yellow },
       { label: 'Offline', value: conn.offline || 0, color: C.red }
     ], d.total || 1));
+    if (!d.unavailable) {
+      partialNote(w4, d.unreadable, 'device records could not be read; connectivity is incomplete.');
+      partialNote(w4, d.bad_last_contact, 'devices have a last-contact time that could not be parsed and are not counted.');
+    }
     wg.appendChild(w4);
 
     // Events

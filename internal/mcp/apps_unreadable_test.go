@@ -677,4 +677,60 @@ func TestFetchDeviceViewData_UnreadableUptimeWarns(t *testing.T) {
 	if !hasWarning(data.Warnings, "uptime:", "could not be read") {
 		t.Errorf("missing uptime warning: %v", data.Warnings)
 	}
+	if data.SystemInsights == nil || !data.SystemInsights.UptimeUnavailable {
+		t.Errorf("uptime must be flagged unavailable, got %+v", data.SystemInsights)
+	}
+}
+
+// Review 3: an unreadable policy-name record leaves the policy's name
+// unknown, not "unnamed".
+func TestFetchDeviceViewData_UnreadablePolicyNameFlagged(t *testing.T) {
+	setupToolTest(t)
+	device := map[string]any{"_id": "bb11cc22dd33ee44ff550001", "hostname": "alice-mbp", "os": "Mac OS X"}
+	ts := startDeviceViewServer(t, device, nil, nil,
+		[]map[string]any{{"to": map[string]any{"type": "policy", "id": "pol-a"}}, {"to": map[string]any{"type": "policy", "id": "pol-b"}}},
+		[]map[string]any{{"id": "pol-a", "name": "A"}, {"id": "pol-b", "name": 123}},
+		[]map[string]any{}, []map[string]any{}, []map[string]any{}, []map[string]any{})
+	t.Cleanup(ts.Close)
+	overrideV1ClientForTest(t, ts.URL)
+	overrideV2ClientForTest(t, ts.URL)
+	overrideInsightsClientForTest(t, ts.URL)
+	data, err := fetchDeviceViewData(context.Background(), deviceViewArgs{Device: "alice-mbp"})
+	if err != nil {
+		t.Fatalf("fetch: %v", err)
+	}
+	got := map[string]policyRef{}
+	for _, p := range data.Policies {
+		got[p.ID] = p
+	}
+	if got["pol-a"].Name != "A" || got["pol-a"].NameUnavailable {
+		t.Errorf("readable name: %+v", got["pol-a"])
+	}
+	if !got["pol-b"].NameUnavailable {
+		t.Errorf("unreadable name must be flagged: %+v", got["pol-b"])
+	}
+}
+
+// Review 3: a present but unparsable lastContact is drift: counted and
+// warned, not a confident "Offline". An empty one is still Offline.
+func TestAggregateDeviceStats_BadLastContact(t *testing.T) {
+	now := time.Date(2026, 3, 31, 12, 0, 0, 0, time.UTC)
+	s, _ := aggregateDeviceStats(rawRecords(t, []map[string]any{
+		{"os": "Mac OS X", "lastContact": "last tuesday"},
+		{"os": "Mac OS X", "lastContact": ""},
+		{"os": "Mac OS X", "lastContact": "2026-03-31T11:30:00Z"},
+	}), now)
+	if s.BadLastContact != 1 || s.Connectivity.Offline != 1 || s.Connectivity.Online != 1 {
+		t.Errorf("stats = %+v", s)
+	}
+
+	setupToolTest(t)
+	dashboardServer(t, []map[string]any{{"username": "a"}}, []map[string]any{{"os": "Mac OS X", "lastContact": "last tuesday"}}, 0)
+	data, err := fetchDashboardData(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !hasWarning(data.Warnings, "devices:", "1 of 1 have a last-contact time that could not be parsed") {
+		t.Errorf("warnings = %v", data.Warnings)
+	}
 }

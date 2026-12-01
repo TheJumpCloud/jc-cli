@@ -83,6 +83,10 @@ type deviceStatusSnap struct {
 type policyRef struct {
 	ID   string `json:"id"`
 	Name string `json:"name,omitempty"`
+	// NameUnavailable: the policy catalog had unreadable records and this
+	// policy's name was not among the readable ones, so an empty Name means
+	// "unknown", not "unnamed".
+	NameUnavailable bool `json:"name_unavailable,omitempty"`
 }
 
 type deviceInsights struct {
@@ -95,6 +99,7 @@ type deviceInsights struct {
 	// Set when rows came back but none could be read: the list is unknown,
 	// not empty.
 	LoggedInUsersUnavailable bool `json:"logged_in_users_unavailable,omitempty"`
+	UptimeUnavailable        bool `json:"uptime_unavailable,omitempty"`
 	DisksUnavailable         bool `json:"disks_unavailable,omitempty"`
 }
 
@@ -310,7 +315,8 @@ func fetchDeviceViewData(ctx context.Context, args deviceViewArgs) (*deviceViewD
 		}
 		refs := make([]policyRef, 0, len(policyIDs))
 		for _, pid := range policyIDs {
-			refs = append(refs, policyRef{ID: pid, Name: nameByID[pid]})
+			_, found := nameByID[pid]
+			refs = append(refs, policyRef{ID: pid, Name: nameByID[pid], NameUnavailable: !found && unreadableNames > 0})
 		}
 		sort.Slice(refs, func(i, j int) bool {
 			// Empty names sort last so named policies surface first.
@@ -352,6 +358,7 @@ func fetchDeviceViewData(ctx context.Context, args deviceViewArgs) (*deviceViewD
 			}
 			if err := json.Unmarshal(up.Data[0], &row); err != nil {
 				addWarning("uptime: the uptime record could not be read")
+				insights.UptimeUnavailable = true
 			} else {
 				insights.UptimeSeconds = row.TotalSeconds
 			}
@@ -419,7 +426,7 @@ func fetchDeviceViewData(ctx context.Context, args deviceViewArgs) (*deviceViewD
 		// Only set the field if at least one sub-query returned data;
 		// keeps `omitempty` honest in the JSON output.
 		if insights.UptimeSeconds > 0 || len(insights.LoggedInUsers) > 0 || len(insights.Disks) > 0 ||
-			insights.LoggedInUsersUnavailable || insights.DisksUnavailable {
+			insights.LoggedInUsersUnavailable || insights.DisksUnavailable || insights.UptimeUnavailable {
 			mu.Lock()
 			data.SystemInsights = insights
 			mu.Unlock()

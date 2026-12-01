@@ -325,6 +325,10 @@ type deviceStats struct {
 	Connectivity connectivity   `json:"connectivity"`
 	Unreadable   int            `json:"unreadable,omitempty"`
 	Unavailable  bool           `json:"unavailable,omitempty"`
+	// BadLastContact counts devices whose lastContact is present but does
+	// not parse; they are left out of Connectivity rather than called
+	// Offline.
+	BadLastContact int `json:"bad_last_contact,omitempty"`
 }
 
 type connectivity struct {
@@ -409,6 +413,11 @@ func fetchDashboardData(ctx context.Context) (*dashboardData, error) {
 		mu.Lock()
 		if w := unreadableWarning("devices", unreadable, len(result.Data), "counts are incomplete"); w != "" {
 			decodeWarnings = append(decodeWarnings, w)
+		}
+		if stats.BadLastContact > 0 {
+			decodeWarnings = append(decodeWarnings, fmt.Sprintf(
+				"devices: %d of %d have a last-contact time that could not be parsed; connectivity is incomplete",
+				stats.BadLastContact, len(result.Data)))
 		}
 		data.Devices = stats
 		mu.Unlock()
@@ -630,23 +639,26 @@ func aggregateDeviceStats(data []json.RawMessage, now time.Time) (*deviceStats, 
 		}
 		s.OSBreakdown[osName]++
 
-		if dev.LastContact != "" {
-			if t, err := time.Parse(time.RFC3339, dev.LastContact); err == nil {
-				age := now.Sub(t)
-				switch {
-				case age < time.Hour:
-					s.Connectivity.Online++
-				case age < 24*time.Hour:
-					s.Connectivity.Recent++
-				case age < 7*24*time.Hour:
-					s.Connectivity.Stale++
-				default:
-					s.Connectivity.Offline++
-				}
-				continue
-			}
+		if dev.LastContact == "" {
+			s.Connectivity.Offline++ // never contacted
+			continue
 		}
-		s.Connectivity.Offline++
+		t, err := time.Parse(time.RFC3339, dev.LastContact)
+		if err != nil {
+			// Present but unparsable is drift: count it, don't call it Offline.
+			s.BadLastContact++
+			continue
+		}
+		switch age := now.Sub(t); {
+		case age < time.Hour:
+			s.Connectivity.Online++
+		case age < 24*time.Hour:
+			s.Connectivity.Recent++
+		case age < 7*24*time.Hour:
+			s.Connectivity.Stale++
+		default:
+			s.Connectivity.Offline++
+		}
 	}
 	s.Unreadable = unreadable
 	s.Unavailable = unreadable > 0 && unreadable == len(data)
