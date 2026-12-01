@@ -44,6 +44,8 @@ type complianceMFA struct {
 	Percentage    float64             `json:"percentage"`
 	WithoutMFA    []complianceUserRef `json:"without_mfa"`
 	WithoutMFALen int                 `json:"without_mfa_total"` // total before truncation
+	// Unreadable counts user records that did not decode and are left out.
+	Unreadable int `json:"unreadable,omitempty"`
 }
 
 type complianceUserRef struct {
@@ -61,6 +63,8 @@ type complianceFDE struct {
 	// UnencryptedLen lets the UI show "showing N of M" when the list is
 	// truncated. complianceListLimit-bounded.
 	UnencryptedLen int `json:"unencrypted_total"`
+	// Unreadable counts device records that did not decode and are left out.
+	Unreadable int `json:"unreadable,omitempty"`
 }
 
 type complianceFDEByOS struct {
@@ -83,6 +87,8 @@ type compliancePassword struct {
 	Total   int                        `json:"total"`
 	NoData  int                        `json:"no_data"`
 	Buckets []compliancePasswordBucket `json:"buckets"`
+	// Unreadable counts user records that did not decode and are left out.
+	Unreadable int `json:"unreadable,omitempty"`
 }
 
 type compliancePasswordBucket struct {
@@ -97,6 +103,9 @@ type compliancePasswordBucket struct {
 type complianceAdmins struct {
 	Total int                  `json:"total"`
 	List  []complianceAdminRef `json:"list"`
+	// Unreadable counts admin records that did not decode and are missing
+	// from List (Total still counts them).
+	Unreadable int `json:"unreadable,omitempty"`
 }
 
 type complianceAdminRef struct {
@@ -141,7 +150,13 @@ func fetchComplianceData(ctx context.Context) (*complianceData, error) {
 			addWarning(fmt.Sprintf("listing users: %v", err))
 			return
 		}
-		mfa, pwd := aggregateUserCompliance(result.Data, now)
+		mfa, pwd, unreadable := aggregateUserCompliance(result.Data, now)
+		if w := unreadableWarning("users", unreadable, len(result.Data), "MFA adoption and password-age figures are incomplete"); w != "" {
+			addWarning(w)
+		}
+		if unreadable > 0 && unreadable == len(result.Data) {
+			return // section unavailable, not zero
+		}
 		mu.Lock()
 		data.MFA = mfa
 		data.Passwords = pwd
@@ -163,7 +178,13 @@ func fetchComplianceData(ctx context.Context) (*complianceData, error) {
 			addWarning(fmt.Sprintf("listing devices: %v", err))
 			return
 		}
-		fde := aggregateDeviceCompliance(result.Data)
+		fde, unreadable := aggregateDeviceCompliance(result.Data)
+		if w := unreadableWarning("devices", unreadable, len(result.Data), "FDE coverage is incomplete"); w != "" {
+			addWarning(w)
+		}
+		if unreadable > 0 && unreadable == len(result.Data) {
+			return // section unavailable, not zero
+		}
 		mu.Lock()
 		data.FDE = fde
 		mu.Unlock()
@@ -185,7 +206,13 @@ func fetchComplianceData(ctx context.Context) (*complianceData, error) {
 			addWarning(fmt.Sprintf("listing admins: %v", err))
 			return
 		}
-		admins := aggregateAdmins(result.Data)
+		admins, unreadable := aggregateAdmins(result.Data)
+		if w := unreadableWarning("admins", unreadable, len(result.Data), "the admin inventory and admin MFA are incomplete"); w != "" {
+			addWarning(w)
+		}
+		if admins.Total > 0 && len(admins.List) == 0 && unreadable > 0 {
+			return // section unavailable, not zero
+		}
 		mu.Lock()
 		data.Admins = admins
 		mu.Unlock()
@@ -210,11 +237,12 @@ func fetchComplianceData(ctx context.Context) (*complianceData, error) {
 // aggregateUserCompliance derives MFA adoption + password-age histogram
 // from a single users list scan. Splitting the two aggregations into
 // separate goroutines would double the V1 page count for no gain.
-func aggregateUserCompliance(data []json.RawMessage, now time.Time) (*complianceMFA, *compliancePassword) {
+func aggregateUserCompliance(data []json.RawMessage, now time.Time) (*complianceMFA, *compliancePassword, int) {
 	mfa := &complianceMFA{}
 	pwd := &compliancePassword{}
 
 	bucketCounts := [4]int{} // <30, 30-60, 60-90, >90
+	unreadable := 0
 
 	for _, raw := range data {
 		var u struct {
@@ -231,6 +259,7 @@ func aggregateUserCompliance(data []json.RawMessage, now time.Time) (*compliance
 			PasswordDate string `json:"password_date"`
 		}
 		if err := json.Unmarshal(raw, &u); err != nil {
+			unreadable++
 			continue
 		}
 
@@ -265,6 +294,8 @@ func aggregateUserCompliance(data []json.RawMessage, now time.Time) (*compliance
 			t, err = time.Parse("2006-01-02", u.PasswordDate)
 		}
 		if err != nil {
+			// Disclosed, not dropped: NoData is shown in the UI, so an
+			// unparsable date is not a silent skip.
 			pwd.NoData++
 			continue
 		}
@@ -309,18 +340,21 @@ func aggregateUserCompliance(data []json.RawMessage, now time.Time) (*compliance
 		}
 	}
 
-	return mfa, pwd
+	mfa.Unreadable = unreadable
+	pwd.Unreadable = unreadable
+	return mfa, pwd, unreadable
 }
 
 // aggregateDeviceCompliance derives the FDE coverage stats. Per-OS
 // buckets are surfaced because compliance reviews often need "we have
 // 100 % FDE on Macs but only 60 % on Windows" — a single org-wide
 // percentage hides those gaps.
-func aggregateDeviceCompliance(data []json.RawMessage) *complianceFDE {
+func aggregateDeviceCompliance(data []json.RawMessage) (*complianceFDE, int) {
 	fde := &complianceFDE{}
 
 	type osStat struct{ total, encrypted int }
 	byOS := make(map[string]*osStat)
+	unreadable := 0
 
 	for _, raw := range data {
 		var d struct {
@@ -332,6 +366,7 @@ func aggregateDeviceCompliance(data []json.RawMessage) *complianceFDE {
 			} `json:"fde"`
 		}
 		if err := json.Unmarshal(raw, &d); err != nil {
+			unreadable++
 			continue
 		}
 		fde.Total++
@@ -383,19 +418,21 @@ func aggregateDeviceCompliance(data []json.RawMessage) *complianceFDE {
 		return osList[i].OS < osList[j].OS
 	})
 	fde.ByOS = osList
+	fde.Unreadable = unreadable
 
-	return fde
+	return fde, unreadable
 }
 
 // aggregateAdmins compiles the admin inventory from the V1 /users
 // response. Orgs typically have single-digit admins; complianceListLimit
 // applies defensively in case an org somehow has hundreds.
-func aggregateAdmins(data []json.RawMessage) *complianceAdmins {
+func aggregateAdmins(data []json.RawMessage) (*complianceAdmins, int) {
 	admins := &complianceAdmins{Total: len(data)}
 	limit := complianceListLimit
 	if len(data) < limit {
 		limit = len(data)
 	}
+	unreadable := 0
 	for i := 0; i < limit; i++ {
 		var a struct {
 			ID                string `json:"_id"`
@@ -405,6 +442,7 @@ func aggregateAdmins(data []json.RawMessage) *complianceAdmins {
 			LastLogin         string `json:"lastLogin"`
 		}
 		if err := json.Unmarshal(data[i], &a); err != nil {
+			unreadable++
 			continue
 		}
 		admins.List = append(admins.List, complianceAdminRef{
@@ -417,5 +455,6 @@ func aggregateAdmins(data []json.RawMessage) *complianceAdmins {
 	sort.Slice(admins.List, func(i, j int) bool {
 		return admins.List[i].Email < admins.List[j].Email
 	})
-	return admins
+	admins.Unreadable = unreadable
+	return admins, unreadable
 }

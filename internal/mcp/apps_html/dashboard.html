@@ -82,6 +82,17 @@
     font-size: 13px;
   }
 
+  #warnings {
+    display: none;
+    background: rgba(234,179,8,0.1);
+    border: 1px solid var(--yellow);
+    border-radius: var(--radius);
+    padding: 10px 14px;
+    margin-bottom: 20px;
+    color: var(--yellow);
+    font-size: 12px;
+  }
+
   #dashboard { display: none; }
 
   .stats-grid {
@@ -214,6 +225,7 @@
 
   <div id="loading"><div class="spinner"></div>Loading dashboard data...</div>
   <div id="error"></div>
+  <div id="warnings"></div>
   <div id="dashboard">
     <div class="stats-grid" id="stats-grid"></div>
     <div class="widgets-grid" id="widgets-grid"></div>
@@ -378,6 +390,14 @@
       document.getElementById('timestamp').textContent = 'Updated ' + new Date(data.timestamp).toLocaleTimeString();
     }
 
+    var warn = document.getElementById('warnings');
+    if (data.warnings && data.warnings.length) {
+      warn.textContent = data.warnings.join(' ');
+      warn.style.display = 'block';
+    } else {
+      warn.style.display = 'none';
+    }
+
     var u = data.users || {};
     var d = data.devices || {};
     var r = data.resources || {};
@@ -387,7 +407,7 @@
     var grid = document.getElementById('stats-grid');
     clearChildren(grid);
     var cards = [
-      [u.total || 0, 'Users'], [d.total || 0, 'Devices'],
+      [u.unavailable ? 'n/a' : (u.total || 0), 'Users'], [d.unavailable ? 'n/a' : (d.total || 0), 'Devices'],
       [r.user_groups || 0, 'User Groups'], [r.device_groups || 0, 'Device Groups'],
       [r.commands || 0, 'Commands'], [r.policies || 0, 'Policies'],
       [r.applications || 0, 'Applications']
@@ -400,7 +420,9 @@
 
     // User Status
     var w1 = buildWidget('User Status');
-    w1.appendChild(buildBarGroup([
+    if (u.unavailable) {
+      w1.appendChild(el('div', { color: 'var(--text-muted)', fontSize: '13px' }, ['Unavailable: user records could not be read']));
+    } else w1.appendChild(buildBarGroup([
       { label: 'Active', value: u.active || 0, color: C.green },
       { label: 'Suspended', value: u.suspended || 0, color: C.yellow },
       { label: 'Locked', value: u.locked || 0, color: C.red }
@@ -409,14 +431,18 @@
 
     // MFA Adoption
     var w2 = buildWidget('MFA Adoption');
-    w2.appendChild(buildMFARing(u));
+    if (u.unavailable) {
+      w2.appendChild(el('div', { color: 'var(--text-muted)', fontSize: '13px' }, ['Unavailable: user records could not be read']));
+    } else w2.appendChild(buildMFARing(u));
     wg.appendChild(w2);
 
     // Device OS
     var w3 = buildWidget('Device OS');
     var osMap = d.os_breakdown || {};
     var osKeys = Object.keys(osMap).sort(function(a, b) { return osMap[b] - osMap[a]; });
-    if (osKeys.length > 0) {
+    if (d.unavailable) {
+      w3.appendChild(el('div', { color: 'var(--text-muted)', fontSize: '13px' }, ['Unavailable: device records could not be read']));
+    } else if (osKeys.length > 0) {
       var colorIdx = 0;
       var osItems = osKeys.map(function(k) {
         return { label: k, value: osMap[k], color: osColorMap[k] || fallbackColors[colorIdx++ % fallbackColors.length] };
@@ -430,7 +456,9 @@
     // Device Connectivity
     var w4 = buildWidget('Device Connectivity');
     var conn = d.connectivity || {};
-    w4.appendChild(buildSegBar([
+    if (d.unavailable) {
+      w4.appendChild(el('div', { color: 'var(--text-muted)', fontSize: '13px' }, ['Unavailable: device records could not be read']));
+    } else w4.appendChild(buildSegBar([
       { label: 'Online', value: conn.online || 0, color: C.green },
       { label: 'Recent', value: conn.recent || 0, color: C.blue },
       { label: 'Stale', value: conn.stale || 0, color: C.yellow },

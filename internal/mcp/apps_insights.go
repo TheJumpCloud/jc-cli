@@ -297,6 +297,7 @@ func fetchInsightsViewData(ctx context.Context, args insightsViewArgs) (*insight
 	// Tally events into bins, track event types and top users, collect preview.
 	eventTypeSet := map[string]struct{}{}
 	userCounts := map[string]int{}
+	unreadable, badTimestamp := 0, 0
 
 	for i, raw := range events {
 		var evt struct {
@@ -307,11 +308,18 @@ func fetchInsightsViewData(ctx context.Context, args insightsViewArgs) (*insight
 			} `json:"initiated_by"`
 		}
 		if err := json.Unmarshal(raw, &evt); err != nil {
+			unreadable++
 			continue
 		}
 
+		// An empty timestamp is a normal skip; a present one that does not
+		// parse is drift and is counted.
+		if evt.Timestamp == "" {
+			continue
+		}
 		evtTime, err := time.Parse(time.RFC3339, evt.Timestamp)
 		if err != nil {
+			badTimestamp++
 			continue
 		}
 
@@ -332,6 +340,15 @@ func fetchInsightsViewData(ctx context.Context, args insightsViewArgs) (*insight
 		if i < insightsPreviewLimit {
 			data.Preview = append(data.Preview, raw)
 		}
+	}
+
+	if unreadable > 0 {
+		data.Warnings = append(data.Warnings,
+			fmt.Sprintf("events: %d of %d events could not be read; the chart and counts are incomplete", unreadable, len(events)))
+	}
+	if badTimestamp > 0 {
+		data.Warnings = append(data.Warnings,
+			fmt.Sprintf("events: %d of %d events have a timestamp that could not be parsed; the chart and counts are incomplete", badTimestamp, len(events)))
 	}
 
 	// Sort event types for stable rendering (legend order).

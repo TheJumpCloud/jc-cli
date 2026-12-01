@@ -84,7 +84,7 @@ func TestAggregateUserCompliance_MFAAndPasswordBuckets(t *testing.T) {
 		raws[i], _ = json.Marshal(u)
 	}
 
-	mfa, pwd := aggregateUserCompliance(raws, now)
+	mfa, pwd, _ := aggregateUserCompliance(raws, now)
 
 	// MFA scope: 5 active users (u1, u2, u3, u4, u7); u5 suspended, u6
 	// locked — both excluded so an inactive account isn't held against
@@ -152,7 +152,7 @@ func TestAggregateUserCompliance_FutureDateRoutesToOver90d(t *testing.T) {
 		raws[i], _ = json.Marshal(u)
 	}
 
-	_, pwd := aggregateUserCompliance(raws, now)
+	_, pwd, _ := aggregateUserCompliance(raws, now)
 
 	if pwd.Buckets[0].Count != 1 {
 		t.Errorf("bucket[<30d].Count = %d, want 1 (only bob); future-dated alice should not land here",
@@ -180,7 +180,7 @@ func TestAggregateDeviceCompliance_FDEBuckets(t *testing.T) {
 		raws[i], _ = json.Marshal(d)
 	}
 
-	fde := aggregateDeviceCompliance(raws)
+	fde, _ := aggregateDeviceCompliance(raws)
 
 	if fde.Total != 5 || fde.Encrypted != 3 {
 		t.Errorf("overall = %d/%d, want 3/5", fde.Encrypted, fde.Total)
@@ -224,7 +224,7 @@ func TestAggregateAdmins_SortAndShape(t *testing.T) {
 		raws[i], _ = json.Marshal(a)
 	}
 
-	got := aggregateAdmins(raws)
+	got, _ := aggregateAdmins(raws)
 	if got.Total != 2 {
 		t.Errorf("total = %d, want 2", got.Total)
 	}
