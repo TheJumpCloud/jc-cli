@@ -52,10 +52,13 @@ type deviceViewData struct {
 	Policies []policyRef      `json:"policies"`
 	// PoliciesUnavailable: association records came back but none could be
 	// read, so an empty Policies means "unknown", not "none applied".
-	PoliciesUnavailable bool              `json:"policies_unavailable,omitempty"`
-	SystemInsights      *deviceInsights   `json:"system_insights,omitempty"`
-	RecentEvents        []json.RawMessage `json:"recent_events"`
-	Warnings            []string          `json:"warnings,omitempty"`
+	PoliciesUnavailable bool `json:"policies_unavailable,omitempty"`
+	// GroupsUnavailable: the group lookup failed, so an empty Groups means
+	// "unknown", not "no memberships".
+	GroupsUnavailable bool              `json:"groups_unavailable,omitempty"`
+	SystemInsights    *deviceInsights   `json:"system_insights,omitempty"`
+	RecentEvents      []json.RawMessage `json:"recent_events"`
+	Warnings          []string          `json:"warnings,omitempty"`
 }
 
 type deviceHeader struct {
@@ -189,6 +192,13 @@ func fetchDeviceViewData(ctx context.Context, args deviceViewArgs) (*deviceViewD
 		warnings = append(warnings, msg)
 		mu.Unlock()
 	}
+	// setUnavailable flags a section whose fetch failed, so the page says
+	// "Unavailable" instead of rendering the empty-state text.
+	setUnavailable := func(f func()) {
+		mu.Lock()
+		f()
+		mu.Unlock()
+	}
 	if connectivity == "unknown" {
 		addWarning("status: the device's last-contact time could not be parsed; connectivity is unknown")
 	}
@@ -222,6 +232,7 @@ func fetchDeviceViewData(ctx context.Context, args deviceViewArgs) (*deviceViewD
 		v2, err := newV2ClientFunc()
 		if err != nil {
 			addWarning(fmt.Sprintf("v2 client: %v", err))
+			setUnavailable(func() { data.GroupsUnavailable = true })
 			return
 		}
 		groups, gerr := usergroups.Resolve(ctx, v2, usergroups.DeviceMemberOfPath(id), addWarning)
@@ -230,9 +241,14 @@ func fetchDeviceViewData(ctx context.Context, args deviceViewArgs) (*deviceViewD
 			// section in this view: one failed lookup must not fail the
 			// whole record.
 			addWarning(gerr.Error())
+			setUnavailable(func() { data.GroupsUnavailable = true })
 			return
 		}
+		// Resolve returns a nil slice with a nil error only when the
+		// membership list itself could not be fetched (it has already warned);
+		// a successful empty lookup is a non-nil empty slice.
 		mu.Lock()
+		data.GroupsUnavailable = groups == nil
 		data.Groups = groups
 		mu.Unlock()
 	}()
@@ -248,11 +264,13 @@ func fetchDeviceViewData(ctx context.Context, args deviceViewArgs) (*deviceViewD
 		v2, err := newV2ClientFunc()
 		if err != nil {
 			addWarning(fmt.Sprintf("v2 client: %v", err))
+			setUnavailable(func() { data.PoliciesUnavailable = true })
 			return
 		}
 		assocs, err := v2.ListAll(ctx, "/systems/"+id+"/associations?targets=policy", api.V2ListOptions{})
 		if err != nil {
 			addWarning(fmt.Sprintf("policies (associations): %v", err))
+			setUnavailable(func() { data.PoliciesUnavailable = true })
 			return
 		}
 		policyIDs := make([]string, 0, len(assocs.Data))
@@ -341,12 +359,16 @@ func fetchDeviceViewData(ctx context.Context, args deviceViewArgs) (*deviceViewD
 	wg.Add(1)
 	go func() {
 		defer wg.Done()
+		insights := &deviceInsights{}
 		v2, err := newV2ClientFunc()
 		if err != nil {
 			addWarning(fmt.Sprintf("v2 client: %v", err))
+			insights.UptimeUnavailable = true
+			insights.LoggedInUsersUnavailable = true
+			insights.DisksUnavailable = true
+			setUnavailable(func() { data.SystemInsights = insights })
 			return
 		}
-		insights := &deviceInsights{}
 
 		// Uptime: one row per device, but still ListAll'd so the
 		// filter+sort plumbing matches.
@@ -356,6 +378,7 @@ func fetchDeviceViewData(ctx context.Context, args deviceViewArgs) (*deviceViewD
 		})
 		if err != nil {
 			addWarning(fmt.Sprintf("uptime: %v", err))
+			insights.UptimeUnavailable = true
 		} else if len(up.Data) > 0 {
 			var row struct {
 				TotalSeconds int64 `json:"total_seconds"`
@@ -374,6 +397,7 @@ func fetchDeviceViewData(ctx context.Context, args deviceViewArgs) (*deviceViewD
 		})
 		if err != nil {
 			addWarning(fmt.Sprintf("logged_in_users: %v", err))
+			insights.LoggedInUsersUnavailable = true
 		} else {
 			unreadable := 0
 			for _, raw := range liu.Data {
@@ -403,6 +427,7 @@ func fetchDeviceViewData(ctx context.Context, args deviceViewArgs) (*deviceViewD
 		})
 		if err != nil {
 			addWarning(fmt.Sprintf("disk_info: %v", err))
+			insights.DisksUnavailable = true
 		} else {
 			unreadable := 0
 			for _, raw := range di.Data {

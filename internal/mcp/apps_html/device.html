@@ -323,9 +323,13 @@
     });
   }
 
-  function renderGroups(groups) {
+  function renderGroups(groups, unavailable) {
     var root = document.getElementById("groups");
     clear(root);
+    if (unavailable) {
+      root.appendChild(el("div", { className: "empty", textContent: "Unavailable: group lookup failed." }));
+      return;
+    }
     if (!groups || groups.length === 0) {
       root.appendChild(el("div", { className: "empty", textContent: "No group memberships." }));
       return;
@@ -478,7 +482,7 @@
 
     renderHeader(data.device || {}, data.status || {});
     renderDetails(data.device || {});
-    renderGroups(data.groups);
+    renderGroups(data.groups, data.groups_unavailable);
     renderPolicies(data.policies, data.policies_unavailable);
     renderSystemInsights(data.system_insights);
     renderEvents(data.recent_events || []);

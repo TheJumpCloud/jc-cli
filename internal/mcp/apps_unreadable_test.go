@@ -586,7 +586,9 @@ func TestFetchComplianceData_SectionDrops(t *testing.T) {
 
 	t.Run("all three unreadable", func(t *testing.T) {
 		_, err := run([]map[string]any{badUser}, []map[string]any{badDevice}, admins(2, 2))
-		if err == nil || !strings.Contains(err.Error(), "all compliance sub-fetches failed") {
+		if err == nil || !strings.Contains(err.Error(), "all compliance sub-fetches failed or were unreadable") ||
+			!strings.Contains(err.Error(), "users: all 1 records could not be read") ||
+			!strings.Contains(err.Error(), "devices:") || !strings.Contains(err.Error(), "admins:") {
 			t.Fatalf("want all compliance sub-fetches failed, got %v", err)
 		}
 	})
