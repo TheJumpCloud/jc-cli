@@ -138,24 +138,37 @@ type deviceInsightsDisk struct {
 type mdmObject struct {
 	Vendor         string `json:"vendor"`
 	EnrollmentType string `json:"enrollmentType"`
+	ProviderID     string `json:"providerId"`
 	Internal       struct {
-		DeviceID string `json:"deviceId"`
+		DeviceID        string `json:"deviceId"`
+		WindowsDeviceID string `json:"windowsDeviceId"`
 	} `json:"internal"`
 }
 
+// isSessionType reports whether a logged_in_users row type is a user
+// session. osquery also reports boot_time, dead, login, runlevel, init and
+// shutdown records, which carry no username.
+func isSessionType(t string) bool {
+	return t == "" || t == "user" || t == "active"
+}
+
 // mdmEnrollment maps the live `mdm` object to (enrolled, unknown). Observed
-// 2026-12-02 on 10 devices: enrolled Macs have vendor "internal", an
-// internal.deviceId and enrollmentType "device"; an unmanaged Windows device
-// has vendor "none"; two Windows devices have vendor "internal" with no
-// device id and enrollmentType "unknown", which the record alone can't
-// settle, so they are reported as unknown rather than guessed.
+// 2026-12-02 on 10 devices:
+//   - enrolled Macs: vendor "internal", internal.deviceId, enrollmentType "device";
+//   - enrolled Windows: vendor "internal", providerId "JumpCloudMDM",
+//     internal.windowsDeviceId, enrollmentType "unknown";
+//   - an unmanaged Windows device: vendor "none".
+//
+// A vendor with none of the enrolment evidence is reported as unknown rather
+// than guessed.
 func mdmEnrollment(m *mdmObject) (enrolled, unknown bool) {
 	switch {
 	case m == nil:
 		return false, true
 	case m.Vendor == "" || m.Vendor == "none":
 		return false, false
-	case m.Internal.DeviceID != "" || (m.EnrollmentType != "" && m.EnrollmentType != "unknown"):
+	case m.Internal.DeviceID != "" || m.Internal.WindowsDeviceID != "" || m.ProviderID != "" ||
+		(m.EnrollmentType != "" && m.EnrollmentType != "unknown"):
 		return true, false
 	default:
 		return false, true
@@ -437,15 +450,25 @@ func fetchDeviceViewData(ctx context.Context, args deviceViewArgs) (*deviceViewD
 			unreadable := 0
 			for _, raw := range liu.Data {
 				var u struct {
-					// Live shape (probed 2026-12-01): username, type, time
-					// (int epoch), host, tty, pid.
+					// Live shape (probed 2026-12-01/02, 10 devices): username,
+					// type, time (int epoch), host, tty, pid. macOS also
+					// returns type "boot_time" and "dead" rows with an empty
+					// username: they are not sessions, so they are skipped,
+					// not counted as unreadable.
 					Username string      `json:"username"`
 					Type     string      `json:"type"`
 					Time     json.Number `json:"time"`
 					Host     string      `json:"host"`
 				}
-				if err := json.Unmarshal(raw, &u); err != nil || u.Username == "" {
+				if err := json.Unmarshal(raw, &u); err != nil {
 					unreadable++
+					continue
+				}
+				if u.Username == "" {
+					if !isSessionType(u.Type) {
+						continue // boot_time, dead, ...: a record, not a login
+					}
+					unreadable++ // a session row with no user is drift
 					continue
 				}
 				insights.LoggedInUsers = append(insights.LoggedInUsers, deviceInsightsUser{

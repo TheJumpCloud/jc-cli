@@ -12,10 +12,13 @@ import (
 // get` on 10 devices, `jc api get /systeminsights/...`):
 //
 //	device:           top-level "mdm": {vendor, enrollmentType, userApproved, dep,
-//	                  profileIdentifier, providerId, lostModeStatus, internal{deviceId}};
+//	                  profileIdentifier, providerId, lostModeStatus,
+//	                  internal{deviceId (macOS) | windowsDeviceId (Windows)}, windows{upn}};
 //	                  no "mdmEnrollment" and no enrolled/provisioned flag
 //	uptime:           "total_seconds" is a STRING; days/hours/minutes/seconds are ints
-//	logged_in_users:  "username", "type", "time" (int epoch), "host", "tty", "pid"
+//	logged_in_users:  "username", "type", "time" (int epoch), "host", "tty", "pid";
+//	                  types seen: user, active (with a username) and boot_time,
+//	                  dead (macOS, empty username)
 //	disk_info:        physical disks: "name", "disk_size" (STRING), "type",
 //	                  "manufacturer", "partitions", ...; no free space, no mount point
 func liveDeviceData(t *testing.T, device map[string]any, assocs, uptime, liu, disks []map[string]any) *deviceViewData {
@@ -71,31 +74,55 @@ func TestFetchDeviceViewData_LiveUptimeShapes(t *testing.T) {
 }
 
 func TestFetchDeviceViewData_LiveSessionsShape(t *testing.T) {
+	// A live macOS device (ids redacted): a user session plus boot_time and
+	// dead records, which have no username and are not sessions.
 	rows := []map[string]any{
-		{"username": "alice", "type": "user", "time": 1779264000, "host": "console", "tty": "ttys000", "pid": 12},
+		{"host": "", "id": "1", "pid": 168, "time": 1793908800, "tty": "console", "type": "user", "username": "alice"},
+		{"host": "", "id": "2", "pid": 0, "time": 1793908757, "tty": "", "type": "boot_time", "username": ""},
+		{"host": "", "id": "3", "pid": 0, "time": 1793900000, "tty": "ttys001", "type": "dead", "username": ""},
 	}
 	d := liveDeviceData(t, nil, nil, nil, rows, nil)
 	in := d.SystemInsights
 	if in == nil || len(in.LoggedInUsers) != 1 || in.LoggedInUsers[0].User != "alice" ||
-		in.LoggedInUsers[0].Time != "1779264000" || in.LoggedInUsers[0].Host != "console" {
+		in.LoggedInUsers[0].Time != "1793908800" {
 		t.Fatalf("sessions = %+v", in)
 	}
 	if in.LoggedInUsersUnavailable || hasWarning(d.Warnings, "logged_in_users") {
-		t.Errorf("unexpected unavailable/warning: %+v %v", in, d.Warnings)
+		t.Errorf("boot_time/dead rows must not warn: %+v %v", in, d.Warnings)
 	}
-	// A row without the live key (the old "user") is unreadable, not blank.
-	d = liveDeviceData(t, nil, nil, nil, []map[string]any{{"user": "alice"}}, nil)
+	// Windows reports "active" sessions.
+	d = liveDeviceData(t, nil, nil, nil, []map[string]any{{"type": "active", "username": "bob", "time": 1793908800}}, nil)
+	if len(d.SystemInsights.LoggedInUsers) != 1 || hasWarning(d.Warnings, "logged_in_users") {
+		t.Errorf("active session: %+v %v", d.SystemInsights, d.Warnings)
+	}
+	// An "active" (Windows session) row without a username is drift, not a
+	// boot record: counted and warned.
+	d = liveDeviceData(t, nil, nil, nil, []map[string]any{{"type": "active", "username": "", "time": 1}}, nil)
 	if !d.SystemInsights.LoggedInUsersUnavailable || !hasWarning(d.Warnings, "logged_in_users") {
-		t.Errorf("a row without username must be counted and warned: %+v %v", d.SystemInsights, d.Warnings)
+		t.Errorf("active row without username must warn: %+v %v", d.SystemInsights, d.Warnings)
+	}
+	// Only non-session records: the device has no logins, not an unknown list.
+	d = liveDeviceData(t, nil, nil, nil, rows[1:], nil)
+	if d.SystemInsights != nil && d.SystemInsights.LoggedInUsersUnavailable {
+		t.Errorf("only boot_time/dead must not be unavailable: %+v", d.SystemInsights)
+	}
+	// A session row without the live key (the old "user") is unreadable.
+	d = liveDeviceData(t, nil, nil, nil, []map[string]any{{"type": "user", "user": "alice"}}, nil)
+	if !d.SystemInsights.LoggedInUsersUnavailable || !hasWarning(d.Warnings, "logged_in_users") {
+		t.Errorf("a session row without username must be counted and warned: %+v %v", d.SystemInsights, d.Warnings)
 	}
 }
 
 func TestFetchDeviceViewData_MDMShapes(t *testing.T) {
-	// The three shapes seen live on 2026-12-02, plus an absent object.
+	// The three shapes seen live on 2026-12-02 (ids redacted), plus an
+	// absent object and a vendor with no enrolment evidence.
 	enrolledMac := map[string]any{"vendor": "internal", "enrollmentType": "device", "userApproved": true, "dep": false,
 		"profileIdentifier": "com.jumpcloud.mdm", "providerId": "", "lostModeStatus": "",
 		"internal": map[string]any{"deviceId": "6adb8d357ec0ff0001d101ea"}}
-	undecidedWindows := map[string]any{"vendor": "internal", "enrollmentType": "unknown", "userApproved": false, "dep": false}
+	enrolledWindows := map[string]any{"vendor": "internal", "enrollmentType": "unknown", "userApproved": false, "dep": false,
+		"providerId": "JumpCloudMDM", "internal": map[string]any{"windowsDeviceId": "0123456789abcdef0123456789abcdef"},
+		"windows": map[string]any{"upn": "JumpCloud@agent.enrolled"}}
+	undecided := map[string]any{"vendor": "internal", "enrollmentType": "unknown", "userApproved": false, "dep": false}
 	unmanaged := map[string]any{"vendor": "none", "enrollmentType": "unknown", "userApproved": false, "dep": false}
 	for _, c := range []struct {
 		name              string
@@ -104,7 +131,12 @@ func TestFetchDeviceViewData_MDMShapes(t *testing.T) {
 	}{
 		{"enrolled mac", map[string]any{"mdm": enrolledMac}, true, false},
 		{"vendor none", map[string]any{"mdm": unmanaged}, false, false},
-		{"internal vendor, no device id, unknown type", map[string]any{"mdm": undecidedWindows}, false, true},
+		{"enrolled windows (live)", map[string]any{"mdm": enrolledWindows}, true, false},
+		{"internal vendor, no evidence", map[string]any{"mdm": undecided}, false, true},
+		{"windows device id alone decides", map[string]any{"mdm": map[string]any{"vendor": "internal", "enrollmentType": "unknown",
+			"internal": map[string]any{"windowsDeviceId": "0123"}}}, true, false},
+		{"provider id alone decides", map[string]any{"mdm": map[string]any{"vendor": "internal", "enrollmentType": "unknown",
+			"providerId": "JumpCloudMDM"}}, true, false},
 		{"no mdm object", map[string]any{}, false, true},
 		{"device id alone decides", map[string]any{"mdm": map[string]any{"vendor": "internal", "enrollmentType": "unknown",
 			"internal": map[string]any{"deviceId": "6adb8d357ec0ff0001d101ea"}}}, true, false},
