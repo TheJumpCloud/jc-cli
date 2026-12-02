@@ -302,6 +302,8 @@
     }
     if (status && status.mdm_enrolled) {
       badgesEl.appendChild(el("span", { className: "badge mdm-on", textContent: "MDM enrolled" }));
+    } else if (status && status.mdm_unknown) {
+      badgesEl.appendChild(el("span", { className: "badge", textContent: "MDM status unknown" }));
     }
   }
 

@@ -243,15 +243,19 @@ func (c *InsightsClient) CountEvents(ctx context.Context, query InsightsQuery) (
 		return 0, NewAPIError(resp.StatusCode, "/events/count", respBody)
 	}
 
-	// Response is {"count": N} or just a number.
+	// Response is {"count": N}. A body without the key is an unknown
+	// count, not zero: an error, so callers say "unavailable".
 	var countResp struct {
-		Count int `json:"count"`
+		Count *int `json:"count"`
 	}
 	if err := json.Unmarshal(respBody, &countResp); err != nil {
 		return 0, fmt.Errorf("parsing count response: %w", err)
 	}
+	if countResp.Count == nil {
+		return 0, fmt.Errorf("parsing count response: no \"count\" key in the body")
+	}
 
-	return countResp.Count, nil
+	return *countResp.Count, nil
 }
 
 // DistinctEvents sends a POST query to the /events/distinct endpoint

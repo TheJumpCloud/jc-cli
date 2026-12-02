@@ -1167,3 +1167,16 @@ func TestBuildSearchTerm_EmptyIsNil(t *testing.T) {
 		t.Error("an empty filter must not add a search_term to the body")
 	}
 }
+
+// A body without the "count" key is an unknown count, not zero.
+func TestInsightsClient_CountEvents_MissingCountKeyIsAnError(t *testing.T) {
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Write([]byte(`{"total":7}`))
+	}))
+	defer ts.Close()
+
+	c := newTestInsightsClient(ts.URL)
+	if n, err := c.CountEvents(context.Background(), InsightsQuery{Service: "sso", StartTime: "2026-02-01T00:00:00Z"}); err == nil {
+		t.Errorf("want an error for a body without count, got %d", n)
+	}
+}
