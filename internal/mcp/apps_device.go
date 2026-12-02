@@ -85,6 +85,9 @@ type deviceStatusSnap struct {
 	Connectivity string `json:"connectivity"`
 	FDEEnabled   bool   `json:"fde_enabled"`
 	MDMEnrolled  bool   `json:"mdm_enrolled"`
+	// MDMUnknown is set when the device record has no readable `mdm`
+	// object (or no `provisioned` flag in it): enrolment can't be told.
+	MDMUnknown bool `json:"mdm_unknown,omitempty"`
 }
 
 type policyRef struct {
@@ -113,6 +116,7 @@ type deviceInsights struct {
 type deviceInsightsUser struct {
 	User string `json:"user"`
 	Type string `json:"type,omitempty"`
+	// Time is the login epoch (seconds) as text; empty when absent.
 	Time string `json:"time,omitempty"`
 	Host string `json:"host,omitempty"`
 }
@@ -174,9 +178,12 @@ func fetchDeviceViewData(ctx context.Context, args deviceViewArgs) (*deviceViewD
 		FDE struct {
 			Active bool `json:"active"`
 		} `json:"fde"`
-		MdmEnrollment struct {
-			Enrolled bool `json:"enrolled"`
-		} `json:"mdmEnrollment"`
+		// Live shape (probed 2026-12-01): a top-level `mdm` object, no
+		// `mdmEnrollment`. `provisioned` is the enrolment flag
+		// (enrolled = provisioned true). Pointers tell absent from false.
+		MDM *struct {
+			Provisioned *bool `json:"provisioned"`
+		} `json:"mdm"`
 	}
 	if err := json.Unmarshal(rawDev, &d); err != nil {
 		return nil, fmt.Errorf("parsing device %q: %w", args.Device, err)
@@ -221,7 +228,11 @@ func fetchDeviceViewData(ctx context.Context, args deviceViewArgs) (*deviceViewD
 		Active:       d.Active,
 		Connectivity: connectivity,
 		FDEEnabled:   d.FDE.Active,
-		MDMEnrolled:  d.MdmEnrollment.Enrolled,
+	}
+	if d.MDM != nil && d.MDM.Provisioned != nil {
+		data.Status.MDMEnrolled = *d.MDM.Provisioned
+	} else {
+		data.Status.MDMUnknown = true
 	}
 
 	var wg sync.WaitGroup
@@ -280,17 +291,17 @@ func fetchDeviceViewData(ctx context.Context, args deviceViewArgs) (*deviceViewD
 		unreadableAssocs := 0
 		for _, raw := range assocs.Data {
 			var a struct {
-				To struct {
+				To *struct {
 					ID string `json:"id"`
 				} `json:"to"`
 			}
-			if err := json.Unmarshal(raw, &a); err != nil {
+			// A record without `to.id` is unreadable (shape drift), not
+			// "not a policy".
+			if err := json.Unmarshal(raw, &a); err != nil || a.To == nil || a.To.ID == "" {
 				unreadableAssocs++
 				continue
 			}
-			if a.To.ID != "" {
-				policyIDs = append(policyIDs, a.To.ID)
-			}
+			policyIDs = append(policyIDs, a.To.ID)
 		}
 		if w := unreadableWarning("policies", unreadableAssocs, len(assocs.Data), "the policy list is incomplete and a bound policy may be missing"); w != "" {
 			addWarning(w)
@@ -383,14 +394,11 @@ func fetchDeviceViewData(ctx context.Context, args deviceViewArgs) (*deviceViewD
 			addWarning(fmt.Sprintf("uptime: %v", err))
 			insights.UptimeUnavailable = true
 		} else if len(up.Data) > 0 {
-			var row struct {
-				TotalSeconds int64 `json:"total_seconds"`
-			}
-			if err := json.Unmarshal(up.Data[0], &row); err != nil {
+			if secs, ok := parseUptimeSeconds(up.Data[0]); ok {
+				insights.UptimeSeconds = secs
+			} else {
 				addWarning("uptime: the uptime record could not be read")
 				insights.UptimeUnavailable = true
-			} else {
-				insights.UptimeSeconds = row.TotalSeconds
 			}
 		}
 
@@ -405,17 +413,19 @@ func fetchDeviceViewData(ctx context.Context, args deviceViewArgs) (*deviceViewD
 			unreadable := 0
 			for _, raw := range liu.Data {
 				var u struct {
-					User string `json:"user"`
-					Type string `json:"type"`
-					Time string `json:"time"`
-					Host string `json:"host"`
+					// Live shape (probed 2026-12-01): username, type, time
+					// (int epoch), host, tty, pid.
+					Username string      `json:"username"`
+					Type     string      `json:"type"`
+					Time     json.Number `json:"time"`
+					Host     string      `json:"host"`
 				}
-				if err := json.Unmarshal(raw, &u); err != nil {
+				if err := json.Unmarshal(raw, &u); err != nil || u.Username == "" {
 					unreadable++
 					continue
 				}
 				insights.LoggedInUsers = append(insights.LoggedInUsers, deviceInsightsUser{
-					User: u.User, Type: u.Type, Time: u.Time, Host: u.Host,
+					User: u.Username, Type: u.Type, Time: u.Time.String(), Host: u.Host,
 				})
 			}
 			if w := unreadableWarning("logged_in_users", unreadable, len(liu.Data), "the login list is incomplete"); w != "" {
@@ -435,18 +445,35 @@ func fetchDeviceViewData(ctx context.Context, args deviceViewArgs) (*deviceViewD
 			unreadable := 0
 			for _, raw := range di.Data {
 				var row struct {
-					Name       string `json:"name"`
-					Mountpoint string `json:"mountpoint"`
-					Size       int64  `json:"size"`
-					Free       int64  `json:"free"`
+					// Not probed live (the test org had no rows): the spec
+					// lists disk_size; the older code read size/free.
+					// Pointers: a missing size or free is unreadable, never
+					// a full disk.
+					Name       string     `json:"name"`
+					Mountpoint string     `json:"mountpoint"`
+					Size       *flexInt64 `json:"size"`
+					DiskSize   *flexInt64 `json:"disk_size"`
+					Free       *flexInt64 `json:"free"`
+					FreeSpace  *flexInt64 `json:"free_space"`
 				}
 				if err := json.Unmarshal(raw, &row); err != nil {
 					unreadable++
 					continue
 				}
+				size, free := row.DiskSize, row.FreeSpace
+				if size == nil {
+					size = row.Size
+				}
+				if free == nil {
+					free = row.Free
+				}
+				if size == nil || free == nil || *size <= 0 {
+					unreadable++
+					continue
+				}
 				insights.Disks = append(insights.Disks, deviceInsightsDisk{
 					Name: row.Name, Mountpoint: row.Mountpoint,
-					SizeBytes: row.Size, FreeBytes: row.Free,
+					SizeBytes: int64(*size), FreeBytes: int64(*free),
 				})
 			}
 			if w := unreadableWarning("disk_info", unreadable, len(di.Data), "the disk list is incomplete"); w != "" {
@@ -572,4 +599,56 @@ func (s *Server) registerDeviceView() {
 			return fetchDeviceViewData(ctx, args)
 		},
 	})
+}
+
+// parseUptimeSeconds reads a systeminsights uptime row. Live shape (probed
+// 2026-12-01): total_seconds is a string ("123456") next to int days, hours,
+// minutes and seconds. A number is accepted too, and the parts are the
+// fallback when total_seconds is absent. ok is false when neither yields a
+// value.
+func parseUptimeSeconds(raw json.RawMessage) (int64, bool) {
+	var row struct {
+		TotalSeconds json.Number `json:"total_seconds"`
+		Days         *int64      `json:"days"`
+		Hours        *int64      `json:"hours"`
+		Minutes      *int64      `json:"minutes"`
+		Seconds      *int64      `json:"seconds"`
+	}
+	if err := json.Unmarshal(raw, &row); err != nil {
+		return 0, false
+	}
+	if row.TotalSeconds != "" {
+		n, err := row.TotalSeconds.Int64()
+		if err != nil || n < 0 {
+			return 0, false
+		}
+		return n, true
+	}
+	if row.Days == nil && row.Hours == nil && row.Minutes == nil && row.Seconds == nil {
+		return 0, false
+	}
+	var total int64
+	for i, p := range []*int64{row.Days, row.Hours, row.Minutes, row.Seconds} {
+		if p != nil {
+			total += *p * []int64{86400, 3600, 60, 1}[i]
+		}
+	}
+	return total, true
+}
+
+// flexInt64 decodes a JSON number or a numeric string (the systeminsights
+// tables return int64 columns as strings).
+type flexInt64 int64
+
+func (f *flexInt64) UnmarshalJSON(b []byte) error {
+	var n json.Number
+	if err := json.Unmarshal(b, &n); err != nil {
+		return err
+	}
+	v, err := n.Int64()
+	if err != nil {
+		return err
+	}
+	*f = flexInt64(v)
+	return nil
 }

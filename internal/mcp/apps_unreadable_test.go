@@ -211,8 +211,8 @@ func TestFetchDeviceViewData_UnreadableRowsWarn(t *testing.T) {
 		{"id": "pol-fde", "name": "FDE Required"},
 		{"id": "pol-bad", "name": 123},
 	}
-	logins := []map[string]any{{"user": "alice"}, {"user": 5}}
-	disks := []map[string]any{{"mountpoint": "/", "size": 10}, {"size": "big"}}
+	logins := []map[string]any{{"username": "alice"}, {"username": 5}}
+	disks := []map[string]any{{"mountpoint": "/", "disk_size": 10, "free_space": 1}, {"disk_size": "big"}}
 
 	ts := startDeviceViewServer(t, device, nil, nil, assocs, catalog,
 		[]map[string]any{}, logins, disks, []map[string]any{})
@@ -297,14 +297,14 @@ func TestFetchInsightsViewData_UnreadableEventsWarn(t *testing.T) {
 		t.Errorf("missing timestamp warning: %v", data.Warnings)
 	}
 
-	// An empty timestamp is a normal skip.
+	// An event with an empty or missing timestamp is drift: counted, warned.
 	data = run([]map[string]any{
 		{"timestamp": "2026-04-24T11:30:00Z", "event_type": "sso_auth"},
 		{"timestamp": "", "event_type": "sso_auth"},
 		{"event_type": "sso_auth"},
 	})
-	if len(data.Warnings) != 0 {
-		t.Errorf("empty timestamp must not warn, got %v", data.Warnings)
+	if !hasWarning(data.Warnings, "events:", "2 of 3 events have a timestamp that could not be parsed") {
+		t.Errorf("events without a timestamp must warn, got %v", data.Warnings)
 	}
 }
 
@@ -422,8 +422,8 @@ func TestFetchDeviceViewData_AllUnreadableMarkedUnavailable(t *testing.T) {
 		[]map[string]any{{"to": []any{}}, {"to": "pol"}},
 		[]map[string]any{{"id": "pol-fde", "name": "FDE Required"}},
 		[]map[string]any{},
-		[]map[string]any{{"user": 5}},
-		[]map[string]any{{"size": "big"}},
+		[]map[string]any{{"username": 5}},
+		[]map[string]any{{"disk_size": "big"}},
 		[]map[string]any{})
 	t.Cleanup(ts.Close)
 	overrideV1ClientForTest(t, ts.URL)
@@ -453,8 +453,8 @@ func TestFetchDeviceViewData_PartialUnreadableNotUnavailable(t *testing.T) {
 		[]map[string]any{{"to": map[string]any{"type": "policy", "id": "pol-fde"}}, {"to": []any{}}},
 		[]map[string]any{{"id": "pol-fde", "name": "FDE Required"}},
 		[]map[string]any{},
-		[]map[string]any{{"user": "alice"}, {"user": 5}},
-		[]map[string]any{{"mountpoint": "/", "size": 10}, {"size": "big"}},
+		[]map[string]any{{"username": "alice"}, {"username": 5}},
+		[]map[string]any{{"mountpoint": "/", "disk_size": 10, "free_space": 1}, {"disk_size": "big"}},
 		[]map[string]any{})
 	t.Cleanup(ts.Close)
 	overrideV1ClientForTest(t, ts.URL)
@@ -657,8 +657,8 @@ func TestFetchInsightsViewData_EventsUnavailable(t *testing.T) {
 	if d := run([]map[string]any{{"timestamp": "2026-04-24T11:30:00Z"}, {"timestamp": 5}}); d.EventsUnavailable {
 		t.Error("a partial read is not unavailable")
 	}
-	if d := run([]map[string]any{{"timestamp": ""}, {"event_type": "x"}}); d.EventsUnavailable || len(d.Warnings) != 0 {
-		t.Errorf("empty timestamps are a normal skip: %+v", d)
+	if d := run([]map[string]any{{"timestamp": ""}, {"event_type": "x"}}); !d.EventsUnavailable || len(d.Warnings) == 0 {
+		t.Errorf("events without a timestamp are unreadable, not none: %+v", d)
 	}
 }
 

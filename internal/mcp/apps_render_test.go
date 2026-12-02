@@ -436,3 +436,12 @@ func TestAppsRender_RecentEventsUnavailable(t *testing.T) {
 	r := renderApp(t, userHTML, map[string]any{"user": map[string]any{"id": "u1", "username": "alice"}})
 	mustShow(t, r, "recent-events", "No recent activity in last 30 days.")
 }
+
+func TestRenderDeviceMDMBadge(t *testing.T) {
+	dev := map[string]any{"id": "d1", "hostname": "h"}
+	r := renderApp(t, deviceHTML, map[string]any{"device": dev, "status": map[string]any{"mdm_unknown": true}})
+	mustShow(t, r, "badges", "MDM status unknown")
+	r = renderApp(t, deviceHTML, map[string]any{"device": dev, "status": map[string]any{"mdm_enrolled": true}})
+	mustShow(t, r, "badges", "MDM enrolled")
+	mustNotShow(t, r, "badges", "MDM status unknown")
+}

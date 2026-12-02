@@ -43,8 +43,8 @@ func deviceDataWithFailing(t *testing.T, failPath string) *deviceViewData {
 	up := startDeviceViewServer(t, device, nil, nil,
 		[]map[string]any{{"to": map[string]any{"type": "policy", "id": "pol-fde"}}},
 		[]map[string]any{{"id": "pol-fde", "name": "FDE Required"}},
-		[]map[string]any{{"total_seconds": 100}}, []map[string]any{{"user": "alice"}},
-		[]map[string]any{{"mountpoint": "/", "size": 10}}, []map[string]any{})
+		[]map[string]any{{"total_seconds": 100}}, []map[string]any{{"username": "alice"}},
+		[]map[string]any{{"mountpoint": "/", "disk_size": 10, "free_space": 1}}, []map[string]any{})
 	t.Cleanup(up.Close)
 	ts := failingProxy(t, up, failPath)
 	overrideV1ClientForTest(t, ts.URL)

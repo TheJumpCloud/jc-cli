@@ -315,11 +315,8 @@ func fetchInsightsViewData(ctx context.Context, args insightsViewArgs) (*insight
 			continue
 		}
 
-		// An empty timestamp is a normal skip; a present one that does not
-		// parse is drift and is counted.
-		if evt.Timestamp == "" {
-			continue
-		}
+		// A present event with no timestamp key, or one that does not parse,
+		// is drift: it is counted and warned, never dropped silently.
 		evtTime, err := time.Parse(time.RFC3339, evt.Timestamp)
 		if err != nil {
 			badTimestamp++
