@@ -8,14 +8,16 @@ import (
 	"testing"
 )
 
-// Live shapes probed 2026-12-01 against the manual test org (`jc devices get`,
-// `jc api get /systeminsights/...`):
+// Live shapes probed 2026-12-01/02 against the manual test org (`jc devices
+// get` on 10 devices, `jc api get /systeminsights/...`):
 //
-//	device:           top-level "mdm": {provisioned, vendor, ...}; no "mdmEnrollment"
+//	device:           top-level "mdm": {vendor, enrollmentType, userApproved, dep,
+//	                  profileIdentifier, providerId, lostModeStatus, internal{deviceId}};
+//	                  no "mdmEnrollment" and no enrolled/provisioned flag
 //	uptime:           "total_seconds" is a STRING; days/hours/minutes/seconds are ints
 //	logged_in_users:  "username", "type", "time" (int epoch), "host", "tty", "pid"
-//	disk_info:        not probed (the org returned no rows); the spec lists
-//	                  "disk_size", the older decoder read "size"/"free"
+//	disk_info:        physical disks: "name", "disk_size" (STRING), "type",
+//	                  "manufacturer", "partitions", ...; no free space, no mount point
 func liveDeviceData(t *testing.T, device map[string]any, assocs, uptime, liu, disks []map[string]any) *deviceViewData {
 	t.Helper()
 	setupToolTest(t)
@@ -89,34 +91,56 @@ func TestFetchDeviceViewData_LiveSessionsShape(t *testing.T) {
 }
 
 func TestFetchDeviceViewData_MDMShapes(t *testing.T) {
-	d := liveDeviceData(t, map[string]any{"mdm": map[string]any{"provisioned": true, "vendor": "jumpcloud"}}, nil, nil, nil, nil)
-	if !d.Status.MDMEnrolled || d.Status.MDMUnknown {
-		t.Errorf("provisioned mdm = %+v", d.Status)
-	}
-	d = liveDeviceData(t, map[string]any{"mdm": map[string]any{"provisioned": false, "vendor": "none"}}, nil, nil, nil, nil)
-	if d.Status.MDMEnrolled || d.Status.MDMUnknown {
-		t.Errorf("unprovisioned mdm = %+v", d.Status)
-	}
-	// No mdm object, or one without `provisioned`: unknown, not "not enrolled".
-	for _, dev := range []map[string]any{{}, {"mdm": map[string]any{"vendor": "none"}}} {
-		if d = liveDeviceData(t, dev, nil, nil, nil, nil); d.Status.MDMEnrolled || !d.Status.MDMUnknown {
-			t.Errorf("%v = %+v", dev, d.Status)
+	// The three shapes seen live on 2026-12-02, plus an absent object.
+	enrolledMac := map[string]any{"vendor": "internal", "enrollmentType": "device", "userApproved": true, "dep": false,
+		"profileIdentifier": "com.jumpcloud.mdm", "providerId": "", "lostModeStatus": "",
+		"internal": map[string]any{"deviceId": "6adb8d357ec0ff0001d101ea"}}
+	undecidedWindows := map[string]any{"vendor": "internal", "enrollmentType": "unknown", "userApproved": false, "dep": false}
+	unmanaged := map[string]any{"vendor": "none", "enrollmentType": "unknown", "userApproved": false, "dep": false}
+	for _, c := range []struct {
+		name              string
+		dev               map[string]any
+		enrolled, unknown bool
+	}{
+		{"enrolled mac", map[string]any{"mdm": enrolledMac}, true, false},
+		{"vendor none", map[string]any{"mdm": unmanaged}, false, false},
+		{"internal vendor, no device id, unknown type", map[string]any{"mdm": undecidedWindows}, false, true},
+		{"no mdm object", map[string]any{}, false, true},
+		{"device id alone decides", map[string]any{"mdm": map[string]any{"vendor": "internal", "enrollmentType": "unknown",
+			"internal": map[string]any{"deviceId": "6adb8d357ec0ff0001d101ea"}}}, true, false},
+		{"known enrollment type alone decides", map[string]any{"mdm": map[string]any{"vendor": "internal", "enrollmentType": "user"}}, true, false},
+	} {
+		d := liveDeviceData(t, c.dev, nil, nil, nil, nil)
+		if d.Status.MDMEnrolled != c.enrolled || d.Status.MDMUnknown != c.unknown {
+			t.Errorf("%s: enrolled=%v unknown=%v, want %v/%v", c.name, d.Status.MDMEnrolled, d.Status.MDMUnknown, c.enrolled, c.unknown)
 		}
 	}
 }
 
 func TestFetchDeviceViewData_DiskShapes(t *testing.T) {
+	// The live shape (probed 2026-12-02): physical disk, size as a string, no
+	// free space. It must show, with no free figure and no warning.
 	d := liveDeviceData(t, nil, nil, nil, nil, []map[string]any{
-		{"name": "/dev/disk1", "mountpoint": "/", "disk_size": "500000000000", "free_space": "120000000000"},
+		{"collection_time": "2026-10-24T02:13:24Z", "description": "Disk drive", "disk_index": 0,
+			"disk_size": "500107862016", "hardware_model": "NVMe SSD", "id": "1", "manufacturer": "(Standard disk drives)",
+			"name": `\.\PHYSICALDRIVE0`, "partitions": 3, "pnp_device_id": "x", "serial": "s", "system_id": "d1", "type": "SCSI"},
 	})
-	if len(d.SystemInsights.Disks) != 1 || d.SystemInsights.Disks[0].SizeBytes != 500_000_000_000 ||
-		d.SystemInsights.Disks[0].FreeBytes != 120_000_000_000 {
-		t.Errorf("disks = %+v", d.SystemInsights.Disks)
+	disks := d.SystemInsights.Disks
+	if len(disks) != 1 || disks[0].SizeBytes != 500107862016 || disks[0].FreeBytes != nil || disks[0].Type != "SCSI" {
+		t.Errorf("live disk row = %+v", disks)
 	}
-	// No usable size/free: counted and warned, never "0 B free".
-	d = liveDeviceData(t, nil, nil, nil, nil, []map[string]any{{"name": "/dev/disk1", "mountpoint": "/"}})
+	if d.SystemInsights.DisksUnavailable || hasWarning(d.Warnings, "disk_info") {
+		t.Errorf("a live disk row is readable: %+v %v", d.SystemInsights, d.Warnings)
+	}
+	// A row that does carry free space keeps it (a real 0 is a full disk).
+	d = liveDeviceData(t, nil, nil, nil, nil, []map[string]any{{"name": "/", "size": 100, "free": 0}})
+	if f := d.SystemInsights.Disks[0].FreeBytes; f == nil || *f != 0 {
+		t.Errorf("free 0 must be kept as a full disk, got %v", f)
+	}
+	// A row with no name and no usable size says nothing: counted and warned.
+	d = liveDeviceData(t, nil, nil, nil, nil, []map[string]any{{"partitions": 3}})
 	if len(d.SystemInsights.Disks) != 0 || !d.SystemInsights.DisksUnavailable || !hasWarning(d.Warnings, "disk_info") {
-		t.Errorf("row without size/free: %+v %v", d.SystemInsights, d.Warnings)
+		t.Errorf("empty row: %+v %v", d.SystemInsights, d.Warnings)
 	}
 }
 
@@ -141,5 +165,14 @@ func TestFetchInsightsViewData_CountWithoutCountKeyIsUnavailable(t *testing.T) {
 	overrideInsightsClientForTest(t, ts.URL)
 	if d, err := fetchInsightsViewData(context.Background(), insightsViewArgs{Last: "24h"}); err == nil {
 		t.Errorf("a count body without count must be an error, not 0 events: %+v", d)
+	}
+}
+
+// An association whose to.id is empty names no policy: counted and warned,
+// not silently dropped.
+func TestFetchDeviceViewData_AssociationWithEmptyIDIsUnreadable(t *testing.T) {
+	d := liveDeviceData(t, nil, []map[string]any{{"to": map[string]any{"type": "policy", "id": ""}}}, nil, nil, nil)
+	if !d.PoliciesUnavailable || !hasWarning(d.Warnings, "policies") {
+		t.Errorf("empty to.id must be unreadable: policies_unavailable=%v warnings=%v", d.PoliciesUnavailable, d.Warnings)
 	}
 }

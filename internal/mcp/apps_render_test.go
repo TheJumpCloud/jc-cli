@@ -445,3 +445,45 @@ func TestRenderDeviceMDMBadge(t *testing.T) {
 	mustShow(t, r, "badges", "MDM enrolled")
 	mustNotShow(t, r, "badges", "MDM status unknown")
 }
+
+// JCCLI-13 live shapes: a physical-disk row (no free space) shows name, type
+// and size, with no Free/Usage columns and no "0 B"; a row with a free figure
+// still gets them.
+func TestAppsRender_DeviceDisksLiveShape(t *testing.T) {
+	dev := map[string]any{"id": "d1", "hostname": "h"}
+	r := renderApp(t, deviceHTML, map[string]any{"device": dev, "system_insights": map[string]any{
+		"disks": []any{map[string]any{"name": `\\.\PHYSICALDRIVE0`, "type": "SCSI", "size_bytes": 500107862016}}}})
+	mustShow(t, r, "system-insights", "Disk", "PHYSICALDRIVE0", "SCSI")
+	mustNotShow(t, r, "system-insights", "Free", "Usage", "0 B")
+
+	r = renderApp(t, deviceHTML, map[string]any{"device": dev, "system_insights": map[string]any{
+		"disks": []any{map[string]any{"name": "/", "size_bytes": 100, "free_bytes": 0}}}})
+	mustShow(t, r, "system-insights", "Free", "Usage")
+}
+
+// JCCLI-13 live shapes: MDM enrolled, not enrolled and unknown each read as such.
+func TestAppsRender_DeviceMDMStates(t *testing.T) {
+	dev := map[string]any{"id": "d1", "hostname": "h"}
+	r := renderApp(t, deviceHTML, map[string]any{"device": dev, "status": map[string]any{"mdm_enrolled": true}})
+	if !anyShows(r, "MDM enrolled") {
+		t.Error("enrolled device must show the MDM enrolled badge")
+	}
+	r = renderApp(t, deviceHTML, map[string]any{"device": dev, "status": map[string]any{"mdm_unknown": true}})
+	if !anyShows(r, "MDM status unknown") || anyShows(r, "MDM enrolled") {
+		t.Error("undecidable MDM must say unknown, not enrolled")
+	}
+	r = renderApp(t, deviceHTML, map[string]any{"device": dev, "status": map[string]any{}})
+	if anyShows(r, "MDM enrolled") || anyShows(r, "MDM status unknown") {
+		t.Error("a not-enrolled device shows neither badge")
+	}
+}
+
+// anyShows reports whether any visible section's text contains sub.
+func anyShows(r map[string]renderedSection, sub string) bool {
+	for _, s := range r {
+		if s.Visible && strings.Contains(s.Text, sub) {
+			return true
+		}
+	}
+	return false
+}

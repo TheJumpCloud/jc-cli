@@ -85,8 +85,9 @@ type deviceStatusSnap struct {
 	Connectivity string `json:"connectivity"`
 	FDEEnabled   bool   `json:"fde_enabled"`
 	MDMEnrolled  bool   `json:"mdm_enrolled"`
-	// MDMUnknown is set when the device record has no readable `mdm`
-	// object (or no `provisioned` flag in it): enrolment can't be told.
+	// MDMUnknown is set when enrolment can't be told from the device's
+	// `mdm` object (absent, or a vendor without an MDM device id or a known
+	// enrollment type); see mdmEnrollment.
 	MDMUnknown bool `json:"mdm_unknown,omitempty"`
 }
 
@@ -123,14 +124,42 @@ type deviceInsightsUser struct {
 
 type deviceInsightsDisk struct {
 	Name       string `json:"name"`
+	Type       string `json:"type,omitempty"`
 	Mountpoint string `json:"mountpoint,omitempty"`
 	SizeBytes  int64  `json:"size_bytes,omitempty"`
-	// FreeBytes deliberately has no `omitempty`: 0 means the disk is
-	// 100 % full, not "data missing." Omitting the field would make
-	// the iframe's `typeof d.free_bytes === "number"` guard fail and
-	// render the usage bar at 0 % — the opposite of correct for the
-	// exact case we'd want the red "critical" bar.
-	FreeBytes int64 `json:"free_bytes"`
+	// FreeBytes is nil when the row carries no free-space figure, which is
+	// the live disk_info shape (physical disks: no free space at all). The
+	// page then shows no Free/Usage rather than a 0 B "full" disk. A real 0
+	// (a full disk) is a non-nil pointer to 0.
+	FreeBytes *int64 `json:"free_bytes,omitempty"`
+}
+
+// mdmObject is the live `mdm` object on a device record.
+type mdmObject struct {
+	Vendor         string `json:"vendor"`
+	EnrollmentType string `json:"enrollmentType"`
+	Internal       struct {
+		DeviceID string `json:"deviceId"`
+	} `json:"internal"`
+}
+
+// mdmEnrollment maps the live `mdm` object to (enrolled, unknown). Observed
+// 2026-12-02 on 10 devices: enrolled Macs have vendor "internal", an
+// internal.deviceId and enrollmentType "device"; an unmanaged Windows device
+// has vendor "none"; two Windows devices have vendor "internal" with no
+// device id and enrollmentType "unknown", which the record alone can't
+// settle, so they are reported as unknown rather than guessed.
+func mdmEnrollment(m *mdmObject) (enrolled, unknown bool) {
+	switch {
+	case m == nil:
+		return false, true
+	case m.Vendor == "" || m.Vendor == "none":
+		return false, false
+	case m.Internal.DeviceID != "" || (m.EnrollmentType != "" && m.EnrollmentType != "unknown"):
+		return true, false
+	default:
+		return false, true
+	}
 }
 
 // fetchDeviceViewData runs the parallel API calls behind device_view and
@@ -178,12 +207,11 @@ func fetchDeviceViewData(ctx context.Context, args deviceViewArgs) (*deviceViewD
 		FDE struct {
 			Active bool `json:"active"`
 		} `json:"fde"`
-		// Live shape (probed 2026-12-01): a top-level `mdm` object, no
-		// `mdmEnrollment`. `provisioned` is the enrolment flag
-		// (enrolled = provisioned true). Pointers tell absent from false.
-		MDM *struct {
-			Provisioned *bool `json:"provisioned"`
-		} `json:"mdm"`
+		// Live shape (probed 2026-12-02 on 10 devices): a top-level `mdm`
+		// object {vendor, enrollmentType, userApproved, dep, profileIdentifier,
+		// providerId, lostModeStatus, internal{deviceId}}. There is no
+		// enrolled/provisioned flag; mdmEnrollment decides from these.
+		MDM *mdmObject `json:"mdm"`
 	}
 	if err := json.Unmarshal(rawDev, &d); err != nil {
 		return nil, fmt.Errorf("parsing device %q: %w", args.Device, err)
@@ -229,11 +257,7 @@ func fetchDeviceViewData(ctx context.Context, args deviceViewArgs) (*deviceViewD
 		Connectivity: connectivity,
 		FDEEnabled:   d.FDE.Active,
 	}
-	if d.MDM != nil && d.MDM.Provisioned != nil {
-		data.Status.MDMEnrolled = *d.MDM.Provisioned
-	} else {
-		data.Status.MDMUnknown = true
-	}
+	data.Status.MDMEnrolled, data.Status.MDMUnknown = mdmEnrollment(d.MDM)
 
 	var wg sync.WaitGroup
 
@@ -445,11 +469,13 @@ func fetchDeviceViewData(ctx context.Context, args deviceViewArgs) (*deviceViewD
 			unreadable := 0
 			for _, raw := range di.Data {
 				var row struct {
-					// Not probed live (the test org had no rows): the spec
-					// lists disk_size; the older code read size/free.
-					// Pointers: a missing size or free is unreadable, never
-					// a full disk.
+					// Live shape (probed 2026-12-02, 3 devices): physical
+					// disks {name, disk_size (string), type, manufacturer,
+					// partitions, ...}; no free space and no mount point.
+					// size/free/free_space/mountpoint are still read if a
+					// row has them.
 					Name       string     `json:"name"`
+					Type       string     `json:"type"`
 					Mountpoint string     `json:"mountpoint"`
 					Size       *flexInt64 `json:"size"`
 					DiskSize   *flexInt64 `json:"disk_size"`
@@ -467,14 +493,20 @@ func fetchDeviceViewData(ctx context.Context, args deviceViewArgs) (*deviceViewD
 				if free == nil {
 					free = row.Free
 				}
-				if size == nil || free == nil || *size <= 0 {
+				// A row with neither a name nor a usable size says nothing.
+				if (size == nil || *size <= 0) && row.Name == "" && row.Mountpoint == "" {
 					unreadable++
 					continue
 				}
-				insights.Disks = append(insights.Disks, deviceInsightsDisk{
-					Name: row.Name, Mountpoint: row.Mountpoint,
-					SizeBytes: int64(*size), FreeBytes: int64(*free),
-				})
+				disk := deviceInsightsDisk{Name: row.Name, Type: row.Type, Mountpoint: row.Mountpoint}
+				if size != nil && *size > 0 {
+					disk.SizeBytes = int64(*size)
+				}
+				if free != nil {
+					f := int64(*free)
+					disk.FreeBytes = &f
+				}
+				insights.Disks = append(insights.Disks, disk)
 			}
 			if w := unreadableWarning("disk_info", unreadable, len(di.Data), "the disk list is incomplete"); w != "" {
 				addWarning(w)

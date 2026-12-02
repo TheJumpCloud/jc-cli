@@ -137,7 +137,7 @@ func TestFetchDeviceViewData_Aggregates(t *testing.T) {
 		"active":       true,
 		"fde":          map[string]any{"active": true},
 		// Live shape (probed 2026-12-01): top-level mdm object, no mdmEnrollment.
-		"mdm": map[string]any{"provisioned": true, "vendor": "jumpcloud"},
+		"mdm": map[string]any{"vendor": "internal", "enrollmentType": "device", "internal": map[string]any{"deviceId": "6adb8d357ec0ff0001d101ea"}},
 	}
 	// As with users: the real /memberof carries no name.
 	groups := []map[string]any{
@@ -255,10 +255,11 @@ func TestFetchDeviceViewData_Aggregates(t *testing.T) {
 // PR #29. Pin the contract here so a future omitempty regression
 // fails loudly.
 func TestDeviceInsightsDisk_FullDiskKeepsFreeBytesField(t *testing.T) {
+	zero := int64(0)
 	full := deviceInsightsDisk{
 		Name: "/dev/sda1", Mountpoint: "/",
 		SizeBytes: 500_000_000_000,
-		FreeBytes: 0,
+		FreeBytes: &zero,
 	}
 	b, err := json.Marshal(full)
 	if err != nil {
