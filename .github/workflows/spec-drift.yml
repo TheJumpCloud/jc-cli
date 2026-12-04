@@ -85,20 +85,42 @@ jobs:
           WAS: ${{ steps.summary.outputs.was }}
         run: |
           set -euo pipefail
-          branch="spec-drift/$(date -u +%Y-%m-%d)"
+          # One fixed branch name, not one per run. A dated name never matched
+          # the open-PR check below, so every week with unmerged drift opened
+          # another PR for the same change.
+          branch="spec-drift/regenerate"
+          # spec-provenance.md is written by the same `make refresh-generated`
+          # and must ship with the artifacts it describes. Leaving it out kept
+          # the old digests on main, so `make verify-generated` reported
+          # "upstream republished" after every drift PR merged.
+          paths="docs/API_COVERAGE.md internal/workflow/operations.json docs/spec-provenance.md"
 
           git config user.name  "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git checkout -b "$branch"
-          git add docs/API_COVERAGE.md internal/workflow/operations.json
+          git add $paths
           git commit -m "chore: regenerate spec-derived artifacts ($WAS -> $OPS operations)"
 
+          # An open PR whose branch already carries exactly these files needs
+          # nothing. Pushing anyway makes a new commit, and a new commit
+          # dismisses any approval the PR has collected.
+          if git fetch --quiet origin "$branch" 2>/dev/null \
+             && git diff --quiet FETCH_HEAD HEAD -- $paths \
+             && [ "$(gh pr list --head "$branch" --state open --json number --jq 'length')" != "0" ]; then
+            echo "The open PR for $branch already has these artifacts; nothing to push."
+            exit 0
+          fi
+
           # Force, because a branch already there means an earlier run opened a
-          # PR nobody merged. Update that one rather than accumulate a PR per
-          # week for the same drift.
+          # PR nobody merged, or one that merged and left the branch behind.
+          # Either way this run's content, built on today's main, replaces it.
           git push --force origin "$branch"
 
+          # Pushes and PRs made with GITHUB_TOKEN start no other workflows, so
+          # the required Check-PR-Labels never runs on this PR by itself. A
+          # maintainer's push or an edit of the PR's title or body starts it.
           if [ "$(gh pr list --head "$branch" --state open --json number --jq 'length')" != "0" ]; then
+            gh pr edit "$branch" --title "chore: regenerate spec-derived artifacts ($WAS → $OPS operations)"
             echo "A PR for $branch is already open; branch updated in place."
             exit 0
           fi
