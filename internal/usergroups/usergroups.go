@@ -62,9 +62,11 @@ func Resolve(ctx context.Context, v2 *api.V2Client, memberOfPath string, warn fu
 				"belongs to", i+1, len(result.Data), err)
 		}
 		if g.ID == "" {
-			// Legitimately not a group reference. Distinct from a record that
-			// could not be read, which is why the two are no longer one test.
-			continue
+			// A memberof record without its id key is shape drift, not "not a
+			// group": skipping it would read as "no group memberships".
+			return nil, fmt.Errorf("group association %d of %d has no id — the record "+
+				"shape has changed, and jc would otherwise report fewer groups than the user "+
+				"belongs to", i+1, len(result.Data))
 		}
 		ids = append(ids, g.ID)
 	}

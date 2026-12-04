@@ -125,18 +125,19 @@ func TestFetchDeviceViewData_Aggregates(t *testing.T) {
 	t.Cleanup(func() { nowFunc = origNow })
 
 	device := map[string]any{
-		"_id":           "bb11cc22dd33ee44ff550001",
-		"displayName":   "Alice's MBP",
-		"hostname":      "alice-mbp",
-		"os":            "Mac OS X",
-		"version":       "14.4.1",
-		"serialNumber":  "C02ABCDEFG12",
-		"lastContact":   now.Add(-30 * time.Minute).Format(time.RFC3339), // online
-		"agentVersion":  "1.110.0",
-		"created":       "2025-01-15T10:00:00Z",
-		"active":        true,
-		"fde":           map[string]any{"active": true},
-		"mdmEnrollment": map[string]any{"enrolled": true},
+		"_id":          "bb11cc22dd33ee44ff550001",
+		"displayName":  "Alice's MBP",
+		"hostname":     "alice-mbp",
+		"os":           "Mac OS X",
+		"version":      "14.4.1",
+		"serialNumber": "C02ABCDEFG12",
+		"lastContact":  now.Add(-30 * time.Minute).Format(time.RFC3339), // online
+		"agentVersion": "1.110.0",
+		"created":      "2025-01-15T10:00:00Z",
+		"active":       true,
+		"fde":          map[string]any{"active": true},
+		// Live shape (probed 2026-12-01): top-level mdm object, no mdmEnrollment.
+		"mdm": map[string]any{"vendor": "internal", "enrollmentType": "device", "internal": map[string]any{"deviceId": "6adb8d357ec0ff0001d101ea"}},
 	}
 	// As with users: the real /memberof carries no name.
 	groups := []map[string]any{
@@ -158,13 +159,15 @@ func TestFetchDeviceViewData_Aggregates(t *testing.T) {
 		// pol-unknown deliberately omitted to exercise the missing-name fallback.
 	}
 	uptime := []map[string]any{
-		{"total_seconds": 95400}, // 1d 2h
+		// Live shape: total_seconds is a string next to int parts.
+		{"total_seconds": "95400", "days": 1, "hours": 2, "minutes": 30, "seconds": 0}, // 1d 2h
 	}
 	loggedInUsers := []map[string]any{
-		{"user": "alice", "type": "user", "time": "2026-05-20T08:00:00Z", "host": "console"},
+		// Live shape: username, int epoch time, tty, pid.
+		{"username": "alice", "type": "user", "time": 1779264000, "host": "console", "tty": "ttys000", "pid": 1},
 	}
 	disks := []map[string]any{
-		{"name": "/dev/disk1s1", "mountpoint": "/", "size": int64(500_000_000_000), "free": int64(120_000_000_000)},
+		{"name": "/dev/disk1s1", "mountpoint": "/", "disk_size": "500000000000", "free_space": int64(120_000_000_000)},
 	}
 	events := []map[string]any{
 		{"timestamp": "2026-05-19T11:00:00Z", "service": "directory", "event_type": "system_update", "success": true},
@@ -252,10 +255,11 @@ func TestFetchDeviceViewData_Aggregates(t *testing.T) {
 // PR #29. Pin the contract here so a future omitempty regression
 // fails loudly.
 func TestDeviceInsightsDisk_FullDiskKeepsFreeBytesField(t *testing.T) {
+	zero := int64(0)
 	full := deviceInsightsDisk{
 		Name: "/dev/sda1", Mountpoint: "/",
 		SizeBytes: 500_000_000_000,
-		FreeBytes: 0,
+		FreeBytes: &zero,
 	}
 	b, err := json.Marshal(full)
 	if err != nil {

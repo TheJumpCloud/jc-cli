@@ -99,20 +99,17 @@ func TestResolve_UndecodableAssociationIsReported(t *testing.T) {
 	}
 }
 
-// A record with no id is NOT the same as one that could not be read. The old
-// code tested `err != nil || g.ID == ""` and conflated them.
-func TestResolve_AssociationWithoutAnIDIsALegitimateSkip(t *testing.T) {
+// A record with no id is shape drift and is an error, like one that does not
+// decode: skipping it would read as "no group memberships".
+func TestResolve_AssociationWithoutAnIDIsUnreadable(t *testing.T) {
 	v2 := serve(t, map[string]string{
 		"/users/u1/memberof": `[{"id":"g1","type":"user_group"},{"type":"something_else"}]`,
 		"/usergroups":        `[{"id":"g1","name":"Engineering"}]`,
 		"/systemgroups":      `[]`,
 	})
-	refs, err := Resolve(context.Background(), v2, UserMemberOfPath("u1"), func(string) {})
-	if err != nil {
-		t.Fatalf("an association with no id is not drift: %v", err)
-	}
-	if len(refs) != 1 || refs[0].Name != "Engineering" {
-		t.Errorf("got %+v, want just Engineering", refs)
+	_, err := Resolve(context.Background(), v2, UserMemberOfPath("u1"), func(string) {})
+	if err == nil || !strings.Contains(err.Error(), "has no id") {
+		t.Fatalf("an association with no id must be an error, got %v", err)
 	}
 }
 

@@ -302,6 +302,8 @@
     }
     if (status && status.mdm_enrolled) {
       badgesEl.appendChild(el("span", { className: "badge mdm-on", textContent: "MDM enrolled" }));
+    } else if (status && status.mdm_unknown) {
+      badgesEl.appendChild(el("span", { className: "badge", textContent: "MDM status unknown" }));
     }
   }
 
@@ -395,7 +397,8 @@
     }
     root.appendChild(kv);
 
-    // Disks: one row per filesystem with a usage bar.
+    // Disks: one row per disk. The live disk_info has no free space, so
+    // Free/Usage appear only when a row carries free_bytes.
     var disks = insights.disks || [];
     if (insights.disks_unavailable) {
       var unavailHeader = el("h3", { textContent: "Disks" });
@@ -406,33 +409,35 @@
       var disksHeader = el("h3", { textContent: "Disks" });
       disksHeader.style.marginTop = "12px";
       root.appendChild(disksHeader);
-      var table = el("table", null, [
-        el("thead", null, [el("tr", null, [
-          el("th", { textContent: "Mount" }),
-          el("th", { textContent: "Size" }),
-          el("th", { textContent: "Free" }),
-          el("th", { textContent: "Usage" })
-        ])])
-      ]);
+      var hasFree = disks.some(function(d){ return typeof d.free_bytes === "number"; });
+      var head = [el("th", { textContent: "Disk" }), el("th", { textContent: "Type" }), el("th", { textContent: "Size" })];
+      if (hasFree) { head.push(el("th", { textContent: "Free" })); head.push(el("th", { textContent: "Usage" })); }
+      var table = el("table", null, [el("thead", null, [el("tr", null, head)])]);
       var tbody = el("tbody");
       disks.forEach(function(d){
-        var usedPct = 0;
-        if (typeof d.size_bytes === "number" && d.size_bytes > 0 && typeof d.free_bytes === "number") {
-          usedPct = Math.max(0, Math.min(100,
-            Math.round(((d.size_bytes - d.free_bytes) / d.size_bytes) * 100)));
-        }
-        var bar = el("div", { className: "bar-disk" });
-        var fill = el("span");
-        fill.style.width = usedPct + "%";
-        if (usedPct >= 90) fill.className = "crit";
-        else if (usedPct >= 75) fill.className = "warn";
-        bar.appendChild(fill);
-        tbody.appendChild(el("tr", null, [
+        var cells = [
           el("td", { textContent: d.mountpoint || d.name || "—" }),
-          el("td", { textContent: fmtBytes(d.size_bytes) }),
-          el("td", { textContent: fmtBytes(d.free_bytes) }),
-          el("td", null, [bar])
-        ]));
+          el("td", { textContent: d.type || "—" }),
+          el("td", { textContent: d.size_bytes ? fmtBytes(d.size_bytes) : "—" })
+        ];
+        if (hasFree) {
+          if (typeof d.free_bytes === "number" && typeof d.size_bytes === "number" && d.size_bytes > 0) {
+            var usedPct = Math.max(0, Math.min(100,
+              Math.round(((d.size_bytes - d.free_bytes) / d.size_bytes) * 100)));
+            var bar = el("div", { className: "bar-disk" });
+            var fill = el("span");
+            fill.style.width = usedPct + "%";
+            if (usedPct >= 90) fill.className = "crit";
+            else if (usedPct >= 75) fill.className = "warn";
+            bar.appendChild(fill);
+            cells.push(el("td", { textContent: fmtBytes(d.free_bytes) }));
+            cells.push(el("td", null, [bar]));
+          } else {
+            cells.push(el("td", { textContent: "—" }));
+            cells.push(el("td", { textContent: "—" }));
+          }
+        }
+        tbody.appendChild(el("tr", null, cells));
       });
       table.appendChild(tbody);
       root.appendChild(table);
