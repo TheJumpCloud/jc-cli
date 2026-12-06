@@ -74,7 +74,7 @@ jobs:
     # On a dispatch there is no pull_request payload at all, so the merged
     # check moves into the script, where it is made against the API instead.
     if: github.event_name == 'workflow_dispatch' || github.event.pull_request.merged == true
-    runs-on: ubuntu-latest
+    runs-on: arc-linux-lite-arm64
     outputs:
       RELEASE_TYPE: ${{ steps.labels.outputs.RELEASE_TYPE }}
       # The merge commit everything downstream builds and tags. It used to be
@@ -195,7 +195,7 @@ jobs:
   Compute-Version:
     needs: Check-PR-Labels
     if: needs.Check-PR-Labels.outputs.RELEASE_TYPE != 'none'
-    runs-on: ubuntu-latest
+    runs-on: arc-linux
     outputs:
       VERSION: ${{ steps.bump.outputs.VERSION }}
     steps:
@@ -261,9 +261,9 @@ jobs:
                           # certificate. Scoped to this job rather than the
                           # workflow: nothing else here signs anything, and an
                           # id-token is a credential other jobs should not hold.
-    runs-on: ubuntu-latest
+    runs-on: arc-linux
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
         with:
           ref: ${{ needs.Check-PR-Labels.outputs.MERGE_SHA }}
           fetch-depth: 0
