@@ -120,6 +120,7 @@
   }
   .step.success { border-color: var(--green); }
   .step.failed  { border-color: var(--red); }
+  .step.unknown, .step.not-run { border-color: var(--text-muted); opacity: 0.85; }
   .step.skipped { border-color: var(--yellow); opacity: 0.85; }
   .step .step-head { display: flex; gap: 10px; align-items: center; }
   .step .step-num { font-family: ui-monospace, Menlo, monospace;
@@ -158,6 +159,8 @@
     font-size: 13px;
   }
   .outcome.success { background: rgba(34,197,94,0.1); border: 1px solid var(--green); }
+  .outcome.partial { background: rgba(234,179,8,0.1); border: 1px solid var(--yellow); }
+  .outcome.unknown { background: rgba(139,143,163,0.1); border: 1px solid var(--text-muted); }
   .outcome.failed  { background: rgba(239,68,68,0.1); border: 1px solid var(--red); }
 
   #warnings {
@@ -435,7 +438,15 @@
     });
   }
 
-  function renderExecution(payload) {
+  var KNOWN_STEP_STATUS = { success: true, failed: true, skipped: true };
+  var KNOWN_RUN_STATUS = { success: true, partial: true, failed: true };
+  // Longer than the step-up approval wait (5 min), so the page does not give
+  // up on a run that is only waiting for a person.
+  var EXECUTE_WAIT_MS = 10 * 60 * 1000;
+  var OUTCOME_UNKNOWN = "Outcome unknown \u2014 the run may still be in progress or may have finished. " +
+    "Check before running it again.";
+
+  function renderExecution(payload, recipe) {
     var exec = payload.execution || {};
     var progress = payload.progress || "";
 
@@ -449,25 +460,45 @@
 
     var root = document.getElementById("step-list");
     clear(root);
-    (exec.steps || []).forEach(function(s, i){
-      var status = s.status || "success";
-      var step = el("div", { className: "step " + status }, [
+    var steps = exec.steps || [];
+    var failedNames = [];
+    function addStep(i, name, status, s) {
+      var step = el("div", { className: "step " + status.replace(/ /g, "-") }, [
         el("div", { className: "step-head" }, [
           el("span", { className: "step-num", textContent: "[" + (i + 1) + "]" }),
-          el("span", { className: "step-name", textContent: s.name }),
+          el("span", { className: "step-name", textContent: name }),
           el("span", { className: "step-status", textContent: status })
         ])
       ]);
-      if (s.output) step.appendChild(el("div", { className: "output", textContent: s.output }));
-      if (s.error)  step.appendChild(el("div", { className: "err", textContent: s.error }));
+      if (s && s.output) step.appendChild(el("div", { className: "output", textContent: s.output }));
+      if (s && s.error)  step.appendChild(el("div", { className: "err", textContent: s.error }));
       root.appendChild(step);
+    }
+    steps.forEach(function(s, i){
+      s = s || {};
+      var status = KNOWN_STEP_STATUS[s.status] ? s.status : "unknown";
+      if (status === "failed") failedNames.push(s.name);
+      addStep(i, s.name, status, s);
     });
+    // A run that stopped early returns only the steps it reached; the rest
+    // never ran and must not vanish from the list.
+    // Use the recipe that was run, not whatever is selected when a late
+    // response arrives.
+    var names = (recipe && recipe.step_names) || [];
+    for (var j = steps.length; j < names.length; j++) addStep(j, names[j], "not run", null);
 
     var outcome = document.getElementById("outcome");
     clear(outcome);
-    var status = exec.status || "success";
+    var status = KNOWN_RUN_STATUS[exec.status] ? exec.status : "unknown";
+    var label = { success: "Succeeded", partial: "Completed with failures",
+                  failed: "Failed", unknown: "Outcome unknown" }[status];
     var div = el("div", { className: "outcome " + status });
-    div.appendChild(el("strong", { textContent: status === "success" ? "Succeeded" : "Failed" }));
+    div.appendChild(el("strong", { textContent: label }));
+    // The server's message already names the failed steps; list them here
+    // only when it is missing.
+    if (status === "partial" && failedNames.length && !exec.message) {
+      div.appendChild(el("div", { textContent: "Failed steps: " + failedNames.join(", ") }));
+    }
     if (exec.message) {
       div.appendChild(el("div", { textContent: exec.message }));
     }
@@ -515,21 +546,58 @@
   function runExecute() {
     if (!selectedRecipe) return;
     clearError(); setBusy(true);
-    resetResultView("Run — " + selectedRecipe.name);
+    var ran = selectedRecipe;
+    var title = "Run — " + ran.name;
+    resetResultView(title);
 
-    jcApp.callTool("recipe_run", {
-      name: selectedRecipe.name,
-      params: collectParams(),
-      execute: true
-    }).then(function(result){
-      setBusy(false);
+    // Bring the result back into view: the user may have gone back to the
+    // list or picked another recipe while the run was pending.
+    function land() {
+      document.getElementById("result-title").textContent = title;
+      showView("result");
+    }
+    // The run is not retried or reported failed on a timeout: the server
+    // keeps going after the page stops waiting.
+    function show(result) {
+      land();
       var data;
       try { data = jcApp.parseToolResult(result); }
       catch (e) { showError("Run failed: " + e.message); return; }
-      renderExecution(data || {});
-    }).catch(function(err){
+      renderExecution(data || {}, ran);
+    }
+    jcApp.callTool("recipe_run", {
+      name: ran.name,
+      params: collectParams(),
+      execute: true
+    }, {
+      timeoutMs: EXECUTE_WAIT_MS,
+      onLate: function(result, err) {
+        setBusy(false);
+        clearError();
+        if (err) { land(); showError(OUTCOME_UNKNOWN); }
+        else show(result);
+      }
+    }).then(function(result){
       setBusy(false);
-      showError("Run failed: " + (err.message || String(err)));
+      show(result);
+    }).catch(function(err){
+      if (err && err.timedOut) {
+        // Keep Run locked: running again before checking could write twice.
+        // Plan is a read-only preview, so it stays usable. If the host never
+        // answers, a reload is the way out, and the message says so.
+        document.getElementById("action-plan").disabled = false;
+        showError(OUTCOME_UNKNOWN + " Run stays locked until the result arrives; " +
+          "after checking, reload the page to run again.");
+        return;
+      }
+      // Any other rejection is the host or transport giving up (its own
+      // request timeout, a dropped connection), not the server's verdict: a
+      // tool error arrives as a result and is shown by show(). The run may
+      // still be going, so the outcome is unknown, not failed. Unlock, since
+      // no late response will come for this call.
+      setBusy(false);
+      land();
+      showError(OUTCOME_UNKNOWN + " (" + (err && err.message || String(err)) + ")");
     });
   }
 

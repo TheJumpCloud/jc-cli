@@ -16,7 +16,7 @@ import (
 // that pages printed "none" or 0 next to an "unavailable" warning.
 const appRenderHarness = `
 const fs = require('fs');
-const [html, dataFile] = process.argv.slice(2);
+const [html, dataFile, scenarioFile] = process.argv.slice(2);
 const src = fs.readFileSync(html, 'utf8');
 const scripts = [...src.matchAll(/<script>([\s\S]*?)<\/script>/g)].map((m) => m[1]);
 const page = scripts[scripts.length - 1];
@@ -87,12 +87,23 @@ const payloads = JSON.parse(fs.readFileSync(dataFile, 'utf8'));
 let next = 1;
 global.jcApp = {
   ready() {}, onToolResult(cb) { onResult = cb; }, onToolCancelled() {}, onToolInput() {},
-  parseToolResult(p) { return p; }, callTool() { return Promise.resolve(payloads[next++]); },
+  parseToolResult(p) { return p; }, callTool(...a) { return (global.__callTool || (() => Promise.resolve(payloads[next++])))(...a); },
   openLink() {}, sendMessage() {}, onThemeChange() {},
 };
 (async () => {
 new Function(page)();
 onResult(payloads[0]);
+// An optional scenario script drives the page after it loaded: it gets
+// click(id), a setter for the fake callTool, and a way to wait.
+if (scenarioFile) {
+  const h = {
+    click: (id) => document.getElementById(id).on.click({ preventDefault() {} }),
+    setCallTool: (f) => { global.__callTool = f; },
+    wait: (ms) => new Promise((res) => setTimeout(res, ms || 0)),
+    byId,
+  };
+  await new Function('h', 'return (async () => {' + fs.readFileSync(scenarioFile, 'utf8') + '})()')(h);
+}
 for (let i = 1; i < payloads.length; i++) {
   document.getElementById('refresh-btn').on.click({ preventDefault() {} });
   await new Promise((res) => setTimeout(res, 0));
@@ -125,6 +136,13 @@ type renderedSection struct {
 // returns every element the script touched by id.
 func renderApp(t *testing.T, page string, data ...any) map[string]renderedSection {
 	t.Helper()
+	return renderAppScenario(t, page, "", data...)
+}
+
+// renderAppScenario is renderApp with a scenario script (the body of an async
+// function taking h; see the harness) run after the first payload rendered.
+func renderAppScenario(t *testing.T, page, scenario string, data ...any) map[string]renderedSection {
+	t.Helper()
 	node, err := exec.LookPath("node")
 	if err != nil {
 		if os.Getenv("CI") != "" {
@@ -144,7 +162,11 @@ func renderApp(t *testing.T, page string, data ...any) map[string]renderedSectio
 	if err != nil {
 		t.Fatal(err)
 	}
-	out, err := exec.Command(node, write("h.js", appRenderHarness), write("p.html", page), write("d.json", string(raw))).CombinedOutput()
+	args := []string{write("h.js", appRenderHarness), write("p.html", page), write("d.json", string(raw))}
+	if scenario != "" {
+		args = append(args, write("s.js", scenario))
+	}
+	out, err := exec.Command(node, args...).CombinedOutput()
 	if err != nil {
 		t.Fatalf("render harness failed: %v\n%s", err, out)
 	}
@@ -486,4 +508,215 @@ func anyShows(r map[string]renderedSection, sub string) bool {
 		}
 	}
 	return false
+}
+
+// --- Recipe Runner ---
+
+// recipeRunScenario selects a recipe, then runs it with callTool answering
+// with the given JS expression (a result object).
+func recipeRunScenario(resultJS string) string {
+	return `
+if (!h.byId["recipe-grid"].children.length) throw new Error("recipe list not rendered");
+const item = h.byId["recipe-grid"].children[0];
+item.on.click();
+h.setCallTool(async () => (` + resultJS + `));
+h.click("action-execute");
+await h.wait(5);
+`
+}
+
+var recipeListFixture = map[string]any{
+	"recipes": []map[string]any{{
+		"name": "four", "step_count": 4, "source": "user",
+		"step_names": []string{"s1", "s2", "s3", "s4"},
+	}},
+}
+
+// The harness's parseToolResult is the identity, so scenarios hand the page
+// the already-parsed payload.
+func execScenario(exec map[string]any) string {
+	b, _ := json.Marshal(map[string]any{"execution": exec})
+	return recipeRunScenario(string(b))
+}
+
+func TestRecipeRunnerRender_Partial(t *testing.T) {
+	r := renderAppScenario(t, recipeRunnerHTML, execScenario(map[string]any{
+		"status": "partial", "message": "Recipe completed with 1 failed step(s): s1",
+		"steps": []map[string]any{
+			{"name": "s1", "status": "failed", "error": "boom"},
+			{"name": "s2", "status": "success"},
+			{"name": "s3", "status": "success"},
+			{"name": "s4", "status": "skipped"},
+		},
+	}), recipeListFixture)
+	mustShow(t, r, "outcome", "Completed with failures", "failed step(s): s1")
+	mustNotShow(t, r, "outcome", "Succeeded", "Failed steps:")
+	// Without a server message the page names the failed steps itself.
+	r = renderAppScenario(t, recipeRunnerHTML, execScenario(map[string]any{
+		"status": "partial",
+		"steps": []map[string]any{
+			{"name": "s1", "status": "failed"}, {"name": "s2", "status": "success"},
+			{"name": "s3", "status": "success"}, {"name": "s4", "status": "success"},
+		},
+	}), recipeListFixture)
+	mustShow(t, r, "outcome", "Completed with failures", "Failed steps: s1")
+}
+
+func TestRecipeRunnerRender_MissingAndUnknownStatus(t *testing.T) {
+	r := renderAppScenario(t, recipeRunnerHTML, execScenario(map[string]any{
+		"steps": []map[string]any{
+			{"name": "s1"},
+			{"name": "s2", "status": "weird"},
+			{"name": "s3", "status": "success"},
+			{"name": "s4", "status": "success"},
+		},
+	}), recipeListFixture)
+	mustShow(t, r, "outcome", "Outcome unknown")
+	mustNotShow(t, r, "outcome", "Succeeded", "Failed")
+	mustShowCount(t, r, "step-list", "unknown", 2)
+	r = renderAppScenario(t, recipeRunnerHTML, execScenario(map[string]any{"status": "bogus", "steps": []map[string]any{}}), recipeListFixture)
+	mustShow(t, r, "outcome", "Outcome unknown")
+	mustNotShow(t, r, "outcome", "Succeeded")
+}
+
+func TestRecipeRunnerRender_StoppedStepsAreNotRun(t *testing.T) {
+	r := renderAppScenario(t, recipeRunnerHTML, execScenario(map[string]any{
+		"status": "failed", "message": "Failed at s2",
+		"steps": []map[string]any{
+			{"name": "s1", "status": "success"},
+			{"name": "s2", "status": "failed", "error": "x"},
+		},
+	}), recipeListFixture)
+	mustShow(t, r, "outcome", "Failed")
+	mustShowCount(t, r, "step-list", "not run", 2)
+	mustShow(t, r, "step-list", "s3", "s4")
+}
+
+func TestRecipeRunnerRender_SuccessStaysSucceeded(t *testing.T) {
+	r := renderAppScenario(t, recipeRunnerHTML, execScenario(map[string]any{
+		"status": "success", "message": "done",
+		"steps": []map[string]any{
+			{"name": "s1", "status": "success"}, {"name": "s2", "status": "success"},
+			{"name": "s3", "status": "skipped"}, {"name": "s4", "status": "success"},
+		},
+	}), recipeListFixture)
+	mustShow(t, r, "outcome", "Succeeded", "done")
+	mustNotShow(t, r, "step-list", "not run")
+}
+
+func TestRecipeRunnerRender_ListWarnings(t *testing.T) {
+	r := renderApp(t, recipeRunnerHTML, map[string]any{
+		"recipes":  []map[string]any{},
+		"warnings": []string{"Skipped recipe file broken.yaml: bad yaml"},
+	})
+	mustShow(t, r, "warnings", "broken.yaml")
+}
+
+// A callTool that gives up waiting (timedOut) and answers later: the page
+// says the outcome is unknown, never "Run failed", then shows the result.
+func TestRecipeRunnerRender_TimeoutThenLateResult(t *testing.T) {
+	scenario := `
+h.byId["recipe-grid"].children[0].on.click();
+let late;
+h.setCallTool((name, args, opts) => {
+  if (!opts || !(opts.timeoutMs > 30000)) throw new Error("execute must not use the 30s wait");
+  late = opts.onLate;
+  return Promise.reject(Object.assign(new Error("tools/call timed out"), { timedOut: true }));
+});
+h.click("action-execute");
+await h.wait(5);
+late({ execution: { status: "success", message: "done", steps: [
+  {name:"s1",status:"success"},{name:"s2",status:"success"},{name:"s3",status:"success"},{name:"s4",status:"success"}] } }, null);
+await h.wait(5);
+`
+	r := renderAppScenario(t, recipeRunnerHTML, scenario, recipeListFixture)
+	mustShow(t, r, "outcome", "Succeeded")
+	mustNotShow(t, r, "error", "Run failed")
+}
+
+func TestRecipeRunnerRender_TimeoutShowsOutcomeUnknown(t *testing.T) {
+	scenario := `
+h.byId["recipe-grid"].children[0].on.click();
+h.setCallTool(() => Promise.reject(Object.assign(new Error("tools/call timed out"), { timedOut: true })));
+h.click("action-execute");
+await h.wait(5);
+`
+	r := renderAppScenario(t, recipeRunnerHTML, scenario, recipeListFixture)
+	if e := r["error"]; !e.Visible || !strings.Contains(e.Text, "Outcome unknown") || !strings.Contains(e.Text, "Check before running it again") || !strings.Contains(e.Text, "reload") {
+		t.Errorf("error = %+v", e)
+	}
+	mustNotShow(t, r, "error", "Run failed")
+}
+
+// After a timeout, Run stays locked (a second run could write twice) but the
+// read-only Plan preview does not.
+func TestRecipeRunnerRender_TimeoutKeepsPlanUsable(t *testing.T) {
+	scenario := `
+h.byId["recipe-grid"].children[0].on.click();
+h.setCallTool(() => Promise.reject(Object.assign(new Error("tools/call timed out"), { timedOut: true })));
+h.click("action-execute");
+await h.wait(5);
+if (!h.byId["action-execute"].disabled) throw new Error("Run was unlocked after a timeout");
+if (h.byId["action-plan"].disabled) throw new Error("Plan stayed locked after a timeout");
+`
+	renderAppScenario(t, recipeRunnerHTML, scenario, recipeListFixture)
+}
+
+func TestComplianceRender_AdminListCapped(t *testing.T) {
+	rows := []map[string]any{{"email": "a@x"}}
+	r := renderApp(t, complianceHTML, map[string]any{
+		"admins": map[string]any{"total": 250, "list": rows, "unreadable": 199},
+	})
+	mustShow(t, r, "admin-summary", "Showing the first 200 of 250 admins")
+	r = renderApp(t, complianceHTML, map[string]any{
+		"admins": map[string]any{"total": 1, "list": rows},
+	})
+	mustNotShow(t, r, "admin-summary", "Showing the first")
+}
+
+// A late result for recipe A that lands after the user went back and picked
+// recipe B must come back into view, under A's title and with A's step names.
+func TestRecipeRunnerRender_LateResultAfterNavigatingAway(t *testing.T) {
+	scenario := `
+h.byId["recipe-grid"].children[0].on.click();
+let late;
+h.setCallTool((name, args, opts) => {
+  late = opts.onLate;
+  return Promise.reject(Object.assign(new Error("tools/call timed out"), { timedOut: true }));
+});
+h.click("action-execute");
+await h.wait(5);
+h.click("back-btn");
+h.byId["recipe-grid"].children[1].on.click();
+await h.wait(5);
+late({ execution: { status: "failed", message: "stopped", steps: [
+  {name:"a1",status:"success"},{name:"a2",status:"failed",error:"x"}] } }, null);
+await h.wait(5);
+`
+	twoRecipes := map[string]any{"recipes": []map[string]any{
+		{"name": "alpha", "step_count": 4, "source": "user", "step_names": []string{"a1", "a2", "a3", "a4"}},
+		{"name": "beta", "step_count": 6, "source": "user", "step_names": []string{"b1", "b2", "b3", "b4", "b5", "b6"}},
+	}}
+	r := renderAppScenario(t, recipeRunnerHTML, scenario, twoRecipes)
+	mustShow(t, r, "outcome", "Failed")
+	mustShow(t, r, "result-title", "alpha")
+	mustShowCount(t, r, "step-list", "not run", 2)
+	mustShow(t, r, "step-list", "a3", "a4")
+	mustNotShow(t, r, "step-list", "b3")
+}
+
+// The host or transport giving up (no timedOut flag) is not the server's
+// verdict: the run may still be going, so the page must not say "Run failed".
+func TestRecipeRunnerRender_HostErrorIsOutcomeUnknown(t *testing.T) {
+	scenario := `
+h.byId["recipe-grid"].children[0].on.click();
+h.setCallTool(() => Promise.reject(new Error("Request timed out")));
+h.click("action-execute");
+await h.wait(5);
+`
+	r := renderAppScenario(t, recipeRunnerHTML, scenario, recipeListFixture)
+	if e := r["error"]; !e.Visible || !strings.Contains(e.Text, "Outcome unknown") || !strings.Contains(e.Text, "Request timed out") {
+		t.Errorf("error = %+v", e)
+	}
+	mustNotShow(t, r, "error", "Run failed")
 }

@@ -1599,3 +1599,103 @@ on_success:
 		t.Error("progress should still go to stderr")
 	}
 }
+
+func TestRecipeRun_PartialExitsNonZero(t *testing.T) {
+	setupRecipeTest(t)
+	recipeDir := t.TempDir()
+	overrideRecipesDir(t, recipeDir)
+	partial := `name: partial-recipe
+description: A soft failure
+steps:
+  - name: soft-fail
+    command: 'nonexistent-command-xyz'
+    continue_on_error: true
+  - name: after
+    command: 'version'
+on_success:
+  message: "all done"
+`
+	_ = os.WriteFile(filepath.Join(recipeDir, "partial.yaml"), []byte(partial), 0600)
+
+	cmd := NewRootCmd()
+	out := &bytes.Buffer{}
+	errOut := &bytes.Buffer{}
+	cmd.SetOut(out)
+	cmd.SetErr(errOut)
+	cmd.SetArgs([]string{"recipe", "run", "partial-recipe"})
+
+	err := cmd.Execute()
+	if err == nil {
+		t.Fatal("expected a non-zero exit for a partial run")
+	}
+	if !strings.Contains(err.Error(), "completed with 1 failed step(s): soft-fail") {
+		t.Errorf("error = %q", err.Error())
+	}
+	if strings.Contains(errOut.String(), "all done") {
+		t.Errorf("on_success message shown for a partial run: %q", errOut.String())
+	}
+	if !strings.Contains(out.String(), `"status": "partial"`) && !strings.Contains(out.String(), `"status":"partial"`) {
+		t.Errorf("result not printed with partial status: %q", out.String())
+	}
+}
+
+func TestRecipeRun_BrokenOverrideRefused(t *testing.T) {
+	setupRecipeTest(t)
+	recipeDir := t.TempDir()
+	overrideRecipesDir(t, recipeDir)
+	_ = os.WriteFile(filepath.Join(recipeDir, "offboard-user.yaml"), []byte("name: [unclosed"), 0600)
+
+	cmd := NewRootCmd()
+	cmd.SetOut(&bytes.Buffer{})
+	cmd.SetErr(&bytes.Buffer{})
+	cmd.SetArgs([]string{"recipe", "run", "offboard-user", "--param", "user=x", "--plan"})
+	err := cmd.Execute()
+	if err == nil || !strings.Contains(err.Error(), "could not be parsed") {
+		t.Fatalf("want a refusal naming the broken file, got %v", err)
+	}
+}
+
+// When a run stops at a hard failure after a continue_on_error step already
+// failed, the error must name the step that stopped the run.
+func TestRecipeRun_FailedNamesTheStoppingStep(t *testing.T) {
+	setupRecipeTest(t)
+	recipeDir := t.TempDir()
+	overrideRecipesDir(t, recipeDir)
+	r := `name: two-fails
+description: soft then hard
+steps:
+  - name: soft
+    command: 'nonexistent-command-xyz'
+    continue_on_error: true
+  - name: hard
+    command: 'nonexistent-command-abc'
+  - name: never
+    command: 'version'
+`
+	_ = os.WriteFile(filepath.Join(recipeDir, "two.yaml"), []byte(r), 0600)
+	cmd := NewRootCmd()
+	cmd.SetOut(&bytes.Buffer{})
+	cmd.SetErr(&bytes.Buffer{})
+	cmd.SetArgs([]string{"recipe", "run", "two-fails"})
+	err := cmd.Execute()
+	if err == nil || !strings.Contains(err.Error(), `at step "hard"`) {
+		t.Fatalf("error = %v", err)
+	}
+}
+
+// show and export resolve names the same way run does.
+func TestRecipeShowExport_BrokenOverrideRefused(t *testing.T) {
+	setupRecipeTest(t)
+	recipeDir := t.TempDir()
+	overrideRecipesDir(t, recipeDir)
+	_ = os.WriteFile(filepath.Join(recipeDir, "offboard-user.yml"), []byte("name: [unclosed"), 0600)
+	for _, sub := range []string{"show", "export"} {
+		cmd := NewRootCmd()
+		cmd.SetOut(&bytes.Buffer{})
+		cmd.SetErr(&bytes.Buffer{})
+		cmd.SetArgs([]string{"recipe", sub, "offboard-user"})
+		if err := cmd.Execute(); err == nil || !strings.Contains(err.Error(), "offboard-user.yml") {
+			t.Errorf("recipe %s: want a refusal naming the broken file, got %v", sub, err)
+		}
+	}
+}

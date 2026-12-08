@@ -583,8 +583,12 @@ func TestExecute_ContinueOnError(t *testing.T) {
 	}
 
 	// With continue_on_error, execution should continue.
-	if result.Status != "success" {
-		t.Errorf("Status = %q, want %q (continue_on_error)", result.Status, "success")
+	// A failed step is never reported as success: the run is partial.
+	if result.Status != "partial" {
+		t.Errorf("Status = %q, want %q (continue_on_error)", result.Status, "partial")
+	}
+	if !strings.Contains(result.Message, "1 failed step(s): step1") {
+		t.Errorf("Message = %q, want it to name step1", result.Message)
 	}
 	if len(result.Steps) != 2 {
 		t.Fatalf("Steps count = %d, want 2", len(result.Steps))
@@ -1311,5 +1315,71 @@ func TestParseCommandArgs_OnlySingleQuotes(t *testing.T) {
 	result := ParseCommandArgs("''")
 	if len(result) != 0 {
 		t.Errorf("got %d args, want 0 (empty quotes produce no token)", len(result))
+	}
+}
+
+func TestExecute_PartialDoesNotUseOnSuccessMessage(t *testing.T) {
+	r := &Recipe{
+		Name: "test",
+		Steps: []Step{
+			{Name: "a", Command: "bad one", ContinueOnError: true},
+			{Name: "b", Command: "bad two", ContinueOnError: true},
+			{Name: "c", Command: "ok"},
+		},
+		OnSuccess: &Hook{Message: "all good"},
+	}
+	d := mockDispatcher(map[string]struct {
+		output string
+		err    error
+	}{
+		"bad one": {"", errors.New("x")},
+		"bad two": {"", errors.New("y")},
+		"ok":      {"", nil},
+	})
+	result, err := r.Execute(d, nil, &bytes.Buffer{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.Status != "partial" {
+		t.Errorf("Status = %q, want partial", result.Status)
+	}
+	if strings.Contains(result.Message, "all good") || !strings.Contains(result.Message, "2 failed step(s): a, b") {
+		t.Errorf("Message = %q", result.Message)
+	}
+}
+
+func TestExecute_SkippedStepsStaySuccess(t *testing.T) {
+	r := &Recipe{
+		Name: "test",
+		Steps: []Step{
+			{Name: "a", Command: "ok"},
+			{Name: "b", Command: "ok", When: "{{ eq .x \"1\" }}"},
+		},
+		OnSuccess: &Hook{Message: "all good"},
+	}
+	d := mockDispatcher(map[string]struct {
+		output string
+		err    error
+	}{"ok": {"", nil}})
+	result, err := r.Execute(d, map[string]string{"x": "0"}, &bytes.Buffer{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.Status != "success" || result.Message != "all good" {
+		t.Errorf("got %q / %q, want success / all good", result.Status, result.Message)
+	}
+}
+
+func TestLoadFromDirWithSkipped_ReportsInvalidFile(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "broken.yaml"), []byte("name: [unclosed"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	recipes, skipped, err := LoadFromDirWithSkipped(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(recipes) != 0 || len(skipped) != 1 || skipped[0].File != "broken.yaml" {
+		t.Errorf("recipes=%v skipped=%v", recipes, skipped)
 	}
 }

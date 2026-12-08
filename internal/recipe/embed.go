@@ -37,6 +37,7 @@ func LoadBuiltIn() ([]*Recipe, error) {
 			fmt.Fprintf(os.Stderr, "Warning: invalid built-in recipe %s: %v\n", name, err)
 			continue
 		}
+		r.builtin = true
 		recipes = append(recipes, r)
 	}
 

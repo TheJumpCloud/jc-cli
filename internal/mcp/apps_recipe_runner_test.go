@@ -3,6 +3,8 @@ package mcp
 import (
 	"context"
 	"encoding/json"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -303,5 +305,58 @@ func TestRecipeRun_ExecuteFailsWhenDispatcherUnwired(t *testing.T) {
 	text := getResultText(t, result)
 	if !strings.Contains(text, "RecipeDispatcher") || !strings.Contains(text, "server-config issue") {
 		t.Errorf("error message should clearly attribute to server config; got: %s", text)
+	}
+}
+
+func TestRecipeRun_InvalidFileIsNotJustNotFound(t *testing.T) {
+	setupToolTest(t)
+	dir := t.TempDir()
+	orig := recipe.RecipesDir
+	recipe.RecipesDir = func() string { return dir }
+	t.Cleanup(func() { recipe.RecipesDir = orig })
+	if err := os.WriteFile(filepath.Join(dir, "my-broken.yaml"), []byte("name: [unclosed"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cs := connectToolTestServer(t, Options{})
+
+	res := callTool(t, cs, "recipe_run", map[string]any{"name": "my-broken"})
+	if !res.IsError {
+		t.Fatal("want an error")
+	}
+	if txt := getResultText(t, res); !strings.Contains(txt, "my-broken.yaml") || !strings.Contains(txt, "could not be parsed") {
+		t.Errorf("error = %q", txt)
+	}
+	res = callTool(t, cs, "recipe_run", map[string]any{"name": "qa-no-such-recipe"})
+	if txt := getResultText(t, res); !strings.Contains(txt, "not found") || strings.Contains(txt, "could not be parsed") {
+		t.Errorf("error = %q", txt)
+	}
+
+	data, err := fetchRecipeListData()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(data.Warnings) != 1 || !strings.Contains(data.Warnings[0], "my-broken.yaml") {
+		t.Errorf("warnings = %v", data.Warnings)
+	}
+}
+
+// A broken user file that overrides a built-in must not let the built-in run
+// in its place.
+func TestRecipeRun_BrokenOverrideDoesNotRunBuiltin(t *testing.T) {
+	setupToolTest(t)
+	dir := t.TempDir()
+	orig := recipe.RecipesDir
+	recipe.RecipesDir = func() string { return dir }
+	t.Cleanup(func() { recipe.RecipesDir = orig })
+	if err := os.WriteFile(filepath.Join(dir, "offboard-user.yaml"), []byte("name: [unclosed"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cs := connectToolTestServer(t, Options{})
+	res := callTool(t, cs, "recipe_run", map[string]any{"name": "offboard-user", "params": map[string]any{"user": "x"}})
+	if !res.IsError {
+		t.Fatalf("the built-in ran in place of the broken override: %s", getResultText(t, res))
+	}
+	if txt := getResultText(t, res); !strings.Contains(txt, "offboard-user.yaml") || !strings.Contains(txt, "could not be parsed") {
+		t.Errorf("error = %q", txt)
 	}
 }

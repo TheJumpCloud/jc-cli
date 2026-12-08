@@ -4168,6 +4168,8 @@ func (s *Server) registerRecipeTools() {
 		"Run a named jc recipe with parameters. Recipes are multi-step automated workflows. "+
 			"Without execute: true, returns a structured plan (rendered commands per step) and never calls the JumpCloud API. "+
 			"With execute: true, dispatches each step to the CLI command tree and returns an ExecutionResult with per-step status. "+
+			"execution.status is success, partial (a continue_on_error step failed; later steps still ran) or failed (stopped at a step); "+
+			"only success means every step ran cleanly, and partial and failed runs are NOT reported as tool errors. "+
 			"Execute: true routes through the step-up auth gate (Touch ID / TTY prompt) and the audit log just like users_delete.",
 		func(ctx context.Context, req *mcp.CallToolRequest, args recipeRunInput) (*mcp.CallToolResult, any, error) {
 			if s.readOnly && args.Execute {
@@ -4177,7 +4179,10 @@ func (s *Server) registerRecipeTools() {
 			if err != nil {
 				return errorResult(fmt.Sprintf("loading recipes: %v", err)), nil, nil
 			}
-			r := recipe.FindByName(recipes, args.Name)
+			r, err := recipe.Resolve(recipes, args.Name)
+			if err != nil {
+				return errorResult(err.Error()), nil, nil
+			}
 			if r == nil {
 				names := make([]string, 0, len(recipes))
 				for _, rec := range recipes {
@@ -4252,6 +4257,8 @@ type recipeListEntry struct {
 // recipe_runner_view MCP App's initial payload.
 type recipeListData struct {
 	Recipes []recipeListEntry `json:"recipes"`
+	// Warnings names user recipe files that failed to parse and were skipped.
+	Warnings []string `json:"warnings,omitempty"`
 }
 
 // fetchRecipeListData enumerates the recipe catalog (built-in first, then
@@ -4267,9 +4274,13 @@ func fetchRecipeListData() (*recipeListData, error) {
 	// user recipe dir. recipe.LoadAll doesn't expose source per entry, so
 	// we list the user dir once and check names against it.
 	userNames := map[string]bool{}
-	if userRecipes, err := recipe.LoadFromDir(recipe.RecipesDir()); err == nil {
+	var warnings []string
+	if userRecipes, skipped, err := recipe.LoadFromDirWithSkipped(recipe.RecipesDir()); err == nil {
 		for _, ur := range userRecipes {
 			userNames[ur.Name] = true
+		}
+		for _, sk := range skipped {
+			warnings = append(warnings, fmt.Sprintf("Skipped recipe file %s: %v", sk.File, sk.Err))
 		}
 	}
 
@@ -4292,7 +4303,7 @@ func fetchRecipeListData() (*recipeListData, error) {
 			Source:     source,
 		})
 	}
-	return &recipeListData{Recipes: entries}, nil
+	return &recipeListData{Recipes: entries, Warnings: warnings}, nil
 }
 
 func (s *Server) registerMetaTools() {

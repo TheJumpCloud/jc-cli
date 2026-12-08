@@ -166,7 +166,10 @@ func runRecipeShow(cmd *cobra.Command, args []string) error {
 		return err
 	}
 
-	r := recipe.FindByName(recipes, name)
+	r, err := recipe.Resolve(recipes, name)
+	if err != nil {
+		return err
+	}
 	if r == nil {
 		available := make([]string, 0, len(recipes))
 		for _, rec := range recipes {
@@ -216,7 +219,10 @@ func runRecipeRun(cmd *cobra.Command, args []string) error {
 		return err
 	}
 
-	r := recipe.FindByName(recipes, name)
+	r, err := recipe.Resolve(recipes, name)
+	if err != nil {
+		return err
+	}
 	if r == nil {
 		available := make([]string, 0, len(recipes))
 		for _, rec := range recipes {
@@ -296,13 +302,23 @@ func runRecipeRun(cmd *cobra.Command, args []string) error {
 
 	// If there was a failure, show an error.
 	if result.Status == "failed" {
-		// Find the failed step for a useful error message.
-		for _, s := range result.Steps {
-			if s.Status == "failed" {
+		// Name the step that stopped the run: the last failed one. Earlier
+		// failed steps were continue_on_error steps the run went past.
+		for i := len(result.Steps) - 1; i >= 0; i-- {
+			if s := result.Steps[i]; s.Status == "failed" {
 				return fmt.Errorf("recipe %q failed at step %q: %s", name, s.Name, s.Error)
 			}
 		}
 		return fmt.Errorf("recipe %q failed", name)
+	}
+	if result.Status == "partial" {
+		var failed []string
+		for _, s := range result.Steps {
+			if s.Status == "failed" {
+				failed = append(failed, s.Name)
+			}
+		}
+		return fmt.Errorf("recipe %q completed with %d failed step(s): %s", name, len(failed), strings.Join(failed, ", "))
 	}
 
 	return nil
@@ -667,7 +683,10 @@ func runRecipeExport(cmd *cobra.Command, args []string) error {
 		return err
 	}
 
-	r := recipe.FindByName(recipes, name)
+	r, err := recipe.Resolve(recipes, name)
+	if err != nil {
+		return err
+	}
 	if r == nil {
 		available := make([]string, 0, len(recipes))
 		for _, rec := range recipes {
