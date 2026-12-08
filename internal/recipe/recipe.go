@@ -487,6 +487,30 @@ func LoadFromDirWithSkipped(dir string) ([]*Recipe, []SkippedFile, error) {
 	return recipes, skipped, nil
 }
 
+// UnparseableUserFile returns the user recipe file named <name>.yaml or
+// <name>.yml if it exists but failed to parse, else nil. Callers must check it
+// before FindByName: LoadAll drops a broken user file, so a built-in recipe of
+// the same name would otherwise run in place of the one the user wrote. The
+// match is on the file name, because a file that does not parse has no
+// readable name: field.
+func UnparseableUserFile(name string) *SkippedFile {
+	_, skipped, _ := LoadFromDirWithSkipped(RecipesDir())
+	for i := range skipped {
+		base := strings.TrimSuffix(strings.TrimSuffix(skipped[i].File, ".yaml"), ".yml")
+		if base == name {
+			return &skipped[i]
+		}
+	}
+	return nil
+}
+
+// UnparseableUserFileError is the error both the CLI and the MCP server give
+// for a name that matches a user recipe file that failed to parse.
+func UnparseableUserFileError(name string, sk *SkippedFile) error {
+	return fmt.Errorf("recipe %q: the user recipe file %s exists but could not be parsed: %v. "+
+		"Not running anything in its place (a built-in recipe of the same name would otherwise run); fix or remove the file", name, sk.File, sk.Err)
+}
+
 // FindByName searches for a recipe by name in the given list.
 func FindByName(recipes []*Recipe, name string) *Recipe {
 	for _, r := range recipes {

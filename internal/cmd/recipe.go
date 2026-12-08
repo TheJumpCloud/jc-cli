@@ -215,6 +215,9 @@ func runRecipeRun(cmd *cobra.Command, args []string) error {
 	if err != nil {
 		return err
 	}
+	if sk := recipe.UnparseableUserFile(name); sk != nil {
+		return recipe.UnparseableUserFileError(name, sk)
+	}
 
 	r := recipe.FindByName(recipes, name)
 	if r == nil {
@@ -296,9 +299,10 @@ func runRecipeRun(cmd *cobra.Command, args []string) error {
 
 	// If there was a failure, show an error.
 	if result.Status == "failed" {
-		// Find the failed step for a useful error message.
-		for _, s := range result.Steps {
-			if s.Status == "failed" {
+		// Name the step that stopped the run: the last failed one. Earlier
+		// failed steps were continue_on_error steps the run went past.
+		for i := len(result.Steps) - 1; i >= 0; i-- {
+			if s := result.Steps[i]; s.Status == "failed" {
 				return fmt.Errorf("recipe %q failed at step %q: %s", name, s.Name, s.Error)
 			}
 		}

@@ -416,7 +416,8 @@
     var attempted = rows.length + (admins.unreadable || 0);
     if (admins.total > attempted) {
       summary.appendChild(el("div", { className: "sub-line",
-        textContent: "Showing the first " + attempted + " of " + admins.total + " admins." }));
+        textContent: "Showing the first " + attempted + " of " + admins.total +
+          " admins; only the first " + attempted + " records were read, so the rest are not listed." }));
     }
     if (rows.length === 0) {
       list.appendChild(el("div", { className: "empty", textContent: "No admins returned." }));

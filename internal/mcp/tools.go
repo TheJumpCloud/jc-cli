@@ -4177,17 +4177,14 @@ func (s *Server) registerRecipeTools() {
 			if err != nil {
 				return errorResult(fmt.Sprintf("loading recipes: %v", err)), nil, nil
 			}
+			if sk := recipe.UnparseableUserFile(args.Name); sk != nil {
+				return errorResult(recipe.UnparseableUserFileError(args.Name, sk).Error()), nil, nil
+			}
 			r := recipe.FindByName(recipes, args.Name)
 			if r == nil {
 				names := make([]string, 0, len(recipes))
 				for _, rec := range recipes {
 					names = append(names, rec.Name)
-				}
-				for _, sk := range skippedRecipeFiles() {
-					base := strings.TrimSuffix(strings.TrimSuffix(sk.File, ".yaml"), ".yml")
-					if base == args.Name {
-						return errorResult(fmt.Sprintf("recipe %q: the file %s exists but could not be parsed: %v. Available recipes: %s", args.Name, sk.File, sk.Err, strings.Join(names, ", "))), nil, nil
-					}
 				}
 				return errorResult(fmt.Sprintf("recipe %q not found. Available recipes: %s", args.Name, strings.Join(names, ", "))), nil, nil
 			}
@@ -4260,12 +4257,6 @@ type recipeListData struct {
 	Recipes []recipeListEntry `json:"recipes"`
 	// Warnings names user recipe files that failed to parse and were skipped.
 	Warnings []string `json:"warnings,omitempty"`
-}
-
-// skippedRecipeFiles lists the user recipe files that failed to parse.
-func skippedRecipeFiles() []recipe.SkippedFile {
-	_, skipped, _ := recipe.LoadFromDirWithSkipped(recipe.RecipesDir())
-	return skipped
 }
 
 // fetchRecipeListData enumerates the recipe catalog (built-in first, then

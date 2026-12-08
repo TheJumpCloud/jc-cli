@@ -650,3 +650,50 @@ func TestComplianceRender_AdminListCapped(t *testing.T) {
 	})
 	mustNotShow(t, r, "admin-summary", "Showing the first")
 }
+
+// A late result for recipe A that lands after the user went back and picked
+// recipe B must come back into view, under A's title and with A's step names.
+func TestRecipeRunnerRender_LateResultAfterNavigatingAway(t *testing.T) {
+	scenario := `
+h.byId["recipe-grid"].children[0].on.click();
+let late;
+h.setCallTool((name, args, opts) => {
+  late = opts.onLate;
+  return Promise.reject(Object.assign(new Error("tools/call timed out"), { timedOut: true }));
+});
+h.click("action-execute");
+await h.wait(5);
+h.click("back-btn");
+h.byId["recipe-grid"].children[1].on.click();
+await h.wait(5);
+late({ execution: { status: "failed", message: "stopped", steps: [
+  {name:"a1",status:"success"},{name:"a2",status:"failed",error:"x"}] } }, null);
+await h.wait(5);
+`
+	twoRecipes := map[string]any{"recipes": []map[string]any{
+		{"name": "alpha", "step_count": 4, "source": "user", "step_names": []string{"a1", "a2", "a3", "a4"}},
+		{"name": "beta", "step_count": 6, "source": "user", "step_names": []string{"b1", "b2", "b3", "b4", "b5", "b6"}},
+	}}
+	r := renderAppScenario(t, recipeRunnerHTML, scenario, twoRecipes)
+	mustShow(t, r, "outcome", "Failed")
+	mustShow(t, r, "result-title", "alpha")
+	mustShowCount(t, r, "step-list", "not run", 2)
+	mustShow(t, r, "step-list", "a3", "a4")
+	mustNotShow(t, r, "step-list", "b3")
+}
+
+// The host or transport giving up (no timedOut flag) is not the server's
+// verdict: the run may still be going, so the page must not say "Run failed".
+func TestRecipeRunnerRender_HostErrorIsOutcomeUnknown(t *testing.T) {
+	scenario := `
+h.byId["recipe-grid"].children[0].on.click();
+h.setCallTool(() => Promise.reject(new Error("Request timed out")));
+h.click("action-execute");
+await h.wait(5);
+`
+	r := renderAppScenario(t, recipeRunnerHTML, scenario, recipeListFixture)
+	if e := r["error"]; !e.Visible || !strings.Contains(e.Text, "Outcome unknown") || !strings.Contains(e.Text, "Request timed out") {
+		t.Errorf("error = %+v", e)
+	}
+	mustNotShow(t, r, "error", "Run failed")
+}

@@ -339,3 +339,24 @@ func TestRecipeRun_InvalidFileIsNotJustNotFound(t *testing.T) {
 		t.Errorf("warnings = %v", data.Warnings)
 	}
 }
+
+// A broken user file that overrides a built-in must not let the built-in run
+// in its place.
+func TestRecipeRun_BrokenOverrideDoesNotRunBuiltin(t *testing.T) {
+	setupToolTest(t)
+	dir := t.TempDir()
+	orig := recipe.RecipesDir
+	recipe.RecipesDir = func() string { return dir }
+	t.Cleanup(func() { recipe.RecipesDir = orig })
+	if err := os.WriteFile(filepath.Join(dir, "offboard-user.yaml"), []byte("name: [unclosed"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cs := connectToolTestServer(t, Options{})
+	res := callTool(t, cs, "recipe_run", map[string]any{"name": "offboard-user", "params": map[string]any{"user": "x"}})
+	if !res.IsError {
+		t.Fatalf("the built-in ran in place of the broken override: %s", getResultText(t, res))
+	}
+	if txt := getResultText(t, res); !strings.Contains(txt, "offboard-user.yaml") || !strings.Contains(txt, "could not be parsed") {
+		t.Errorf("error = %q", txt)
+	}
+}

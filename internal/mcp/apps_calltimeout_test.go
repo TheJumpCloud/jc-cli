@@ -5,6 +5,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -34,7 +35,7 @@ const jc = window.jcApp;
   p.catch(() => {});
   await flush();
   const call = posted.find((m) => m.method === 'tools/call');
-  try { await p; out.settled = 'resolved'; } catch (e) { out.settled = 'rejected'; out.timedOut = !!e.timedOut; }
+  try { await p; out.settled = 'resolved'; } catch (e) { out.settled = 'rejected'; out.timedOut = !!e.timedOut; out.msg1 = e.message; }
   fromHost({ jsonrpc: '2.0', id: call.id, result: { ok: 1 } });
   out.late = late && late.r;
   // without onLate the pending entry is dropped on timeout
@@ -73,6 +74,7 @@ func TestCommonJSCallToolTimeoutOption(t *testing.T) {
 		Late          map[string]any `json:"late"`
 		PlainTimedOut bool           `json:"plainTimedOut"`
 		Msg           string         `json:"msg"`
+		Msg1          string         `json:"msg1"`
 	}
 	if err := json.Unmarshal(raw, &got); err != nil {
 		t.Fatalf("%v\n%s", err, raw)
@@ -82,6 +84,11 @@ func TestCommonJSCallToolTimeoutOption(t *testing.T) {
 	}
 	if got.Late["ok"] != float64(1) {
 		t.Errorf("late response was not delivered to onLate: %v", got.Late)
+	}
+	// The per-call timeout must be the one used: ignoring it falls back to
+	// 30 s, which still times out here, only later.
+	if !strings.Contains(got.Msg1, "0.01s") || !strings.Contains(got.Msg, "0.01s") {
+		t.Errorf("timeoutMs was not applied: %q / %q", got.Msg1, got.Msg)
 	}
 	if got.PlainTimedOut {
 		t.Errorf("a call without onLate must keep the old timeout behaviour")

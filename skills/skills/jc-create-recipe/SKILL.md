@@ -227,6 +227,8 @@ Any jc command works as a recipe step. Common ones:
 
 - Use `--ids` on create/list commands when you need to capture an ID for later steps
 - Use `continue_on_error: true` on informational steps (like audit queries) that shouldn't stop the recipe
+- A run where a `continue_on_error` step failed finishes with status `partial`: the remaining steps still run, but `on_success` is not shown, the message names the failed steps, and `jc recipe run` exits non-zero
 - Use `when` to make steps conditional on parameters or captured values
 - User-defined recipes in `~/.config/jc/recipes/` override built-in recipes with the same name
+- If a user recipe file fails to parse, running a recipe of the same name is refused (the built-in is not run in its place); fix or remove the file
 - Test with `--plan` first to see what would execute without making API calls
