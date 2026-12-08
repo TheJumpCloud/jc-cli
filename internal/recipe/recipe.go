@@ -60,13 +60,16 @@ type StepResult struct {
 	Name   string `json:"name"`
 	Output string `json:"output"`
 	Error  string `json:"error,omitempty"`
-	Status string `json:"status"` // "success", "failed", "skipped"
+	Status string `json:"status"` // "success", "failed", "skipped"; the MCP page adds "not run" for steps never reached
 }
 
 // ExecutionResult captures the outcome of running a full recipe.
 type ExecutionResult struct {
-	Recipe  string       `json:"recipe"`
-	Status  string       `json:"status"` // "success", "failed"
+	Recipe string `json:"recipe"`
+	// Status is "success" (every step that should run succeeded or was
+	// skipped by its when), "partial" (every step was attempted, but at least
+	// one failed under continue_on_error) or "failed" (stopped at a failed step).
+	Status  string       `json:"status"`
 	Steps   []StepResult `json:"steps"`
 	Message string       `json:"message,omitempty"`
 }
@@ -248,6 +251,8 @@ func (r *Recipe) Execute(dispatcher CommandDispatcher, params map[string]string,
 		Steps:  make([]StepResult, 0, len(r.Steps)),
 	}
 
+	var softFailed []string
+
 	for i, step := range r.Steps {
 		stepNum := i + 1
 		totalSteps := len(r.Steps)
@@ -309,6 +314,7 @@ func (r *Recipe) Execute(dispatcher CommandDispatcher, params map[string]string,
 			})
 
 			if step.ContinueOnError {
+				softFailed = append(softFailed, step.Name)
 				continue
 			}
 
@@ -333,6 +339,12 @@ func (r *Recipe) Execute(dispatcher CommandDispatcher, params map[string]string,
 			Output: output,
 			Status: "success",
 		})
+	}
+
+	if len(softFailed) > 0 {
+		result.Status = "partial"
+		result.Message = fmt.Sprintf("Recipe completed with %d failed step(s): %s", len(softFailed), strings.Join(softFailed, ", "))
+		return result, nil
 	}
 
 	// All steps completed successfully.
@@ -431,15 +443,32 @@ var RecipesDir = func() string {
 
 // LoadFromDir loads all recipe files (*.yaml, *.yml) from a directory.
 func LoadFromDir(dir string) ([]*Recipe, error) {
+	recipes, skipped, err := LoadFromDirWithSkipped(dir)
+	for _, sk := range skipped {
+		fmt.Fprintf(os.Stderr, "Warning: skipping invalid recipe %s: %v\n", sk.File, sk.Err)
+	}
+	return recipes, err
+}
+
+// SkippedFile is a recipe file that failed to parse.
+type SkippedFile struct {
+	File string
+	Err  error
+}
+
+// LoadFromDirWithSkipped is LoadFromDir that returns the unparseable files
+// instead of printing them, so a caller without a terminal can report them.
+func LoadFromDirWithSkipped(dir string) ([]*Recipe, []SkippedFile, error) {
 	entries, err := os.ReadDir(dir)
 	if err != nil {
 		if os.IsNotExist(err) {
-			return nil, nil
+			return nil, nil, nil
 		}
-		return nil, fmt.Errorf("cannot read recipes directory %s: %w", dir, err)
+		return nil, nil, fmt.Errorf("cannot read recipes directory %s: %w", dir, err)
 	}
 
 	var recipes []*Recipe
+	var skipped []SkippedFile
 	for _, entry := range entries {
 		if entry.IsDir() {
 			continue
@@ -450,13 +479,12 @@ func LoadFromDir(dir string) ([]*Recipe, error) {
 		}
 		r, err := ParseFile(filepath.Join(dir, name))
 		if err != nil {
-			// Log warning but continue loading other recipes.
-			fmt.Fprintf(os.Stderr, "Warning: skipping invalid recipe %s: %v\n", name, err)
+			skipped = append(skipped, SkippedFile{File: name, Err: err})
 			continue
 		}
 		recipes = append(recipes, r)
 	}
-	return recipes, nil
+	return recipes, skipped, nil
 }
 
 // FindByName searches for a recipe by name in the given list.

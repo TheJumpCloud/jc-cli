@@ -304,6 +304,15 @@ func runRecipeRun(cmd *cobra.Command, args []string) error {
 		}
 		return fmt.Errorf("recipe %q failed", name)
 	}
+	if result.Status == "partial" {
+		var failed []string
+		for _, s := range result.Steps {
+			if s.Status == "failed" {
+				failed = append(failed, s.Name)
+			}
+		}
+		return fmt.Errorf("recipe %q completed with %d failed step(s): %s", name, len(failed), strings.Join(failed, ", "))
+	}
 
 	return nil
 }
