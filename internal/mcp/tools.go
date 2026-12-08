@@ -4183,6 +4183,12 @@ func (s *Server) registerRecipeTools() {
 				for _, rec := range recipes {
 					names = append(names, rec.Name)
 				}
+				for _, sk := range skippedRecipeFiles() {
+					base := strings.TrimSuffix(strings.TrimSuffix(sk.File, ".yaml"), ".yml")
+					if base == args.Name {
+						return errorResult(fmt.Sprintf("recipe %q: the file %s exists but could not be parsed: %v. Available recipes: %s", args.Name, sk.File, sk.Err, strings.Join(names, ", "))), nil, nil
+					}
+				}
 				return errorResult(fmt.Sprintf("recipe %q not found. Available recipes: %s", args.Name, strings.Join(names, ", "))), nil, nil
 			}
 			params := args.Params
@@ -4252,6 +4258,14 @@ type recipeListEntry struct {
 // recipe_runner_view MCP App's initial payload.
 type recipeListData struct {
 	Recipes []recipeListEntry `json:"recipes"`
+	// Warnings names user recipe files that failed to parse and were skipped.
+	Warnings []string `json:"warnings,omitempty"`
+}
+
+// skippedRecipeFiles lists the user recipe files that failed to parse.
+func skippedRecipeFiles() []recipe.SkippedFile {
+	_, skipped, _ := recipe.LoadFromDirWithSkipped(recipe.RecipesDir())
+	return skipped
 }
 
 // fetchRecipeListData enumerates the recipe catalog (built-in first, then
@@ -4267,9 +4281,13 @@ func fetchRecipeListData() (*recipeListData, error) {
 	// user recipe dir. recipe.LoadAll doesn't expose source per entry, so
 	// we list the user dir once and check names against it.
 	userNames := map[string]bool{}
-	if userRecipes, err := recipe.LoadFromDir(recipe.RecipesDir()); err == nil {
+	var warnings []string
+	if userRecipes, skipped, err := recipe.LoadFromDirWithSkipped(recipe.RecipesDir()); err == nil {
 		for _, ur := range userRecipes {
 			userNames[ur.Name] = true
+		}
+		for _, sk := range skipped {
+			warnings = append(warnings, fmt.Sprintf("Skipped recipe file %s: %v", sk.File, sk.Err))
 		}
 	}
 
@@ -4292,7 +4310,7 @@ func fetchRecipeListData() (*recipeListData, error) {
 			Source:     source,
 		})
 	}
-	return &recipeListData{Recipes: entries}, nil
+	return &recipeListData{Recipes: entries, Warnings: warnings}, nil
 }
 
 func (s *Server) registerMetaTools() {

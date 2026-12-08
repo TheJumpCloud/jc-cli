@@ -25,9 +25,16 @@
 //                                         arrived before cb was registered
 //                                         is replayed to it
 //   jcApp.onToolCancelled(cb)             the host cancelled the tool call
-//   jcApp.callTool(name, args) -> Promise call an MCP tool through the host
+//   jcApp.callTool(name, args, opts) -> Promise
+//                                         call an MCP tool through the host
 //                                         (user actions such as Refresh);
-//                                         waits for the handshake first
+//                                         waits for the handshake first.
+//                                         opts.timeoutMs overrides the 30 s
+//                                         wait. A call that times out
+//                                         rejects with err.timedOut = true
+//                                         and stays pending: if its response
+//                                         still arrives, opts.onLate(result,
+//                                         error) is called with it.
 //   jcApp.parseToolResult(result) -> any  the JSON body of a result's text
 //                                         block (throws on isError)
 //   jcApp.hostContext                     the host context, once known
@@ -53,16 +60,33 @@
     window.parent.postMessage(msg, "*");
   }
 
-  function request(method, params) {
+  function request(method, params, opts) {
     var id = ++rpcId;
+    var timeoutMs = opts && opts.timeoutMs > 0 ? opts.timeoutMs : CALL_TIMEOUT_MS;
+    var onLate = opts && opts.onLate;
     return new Promise(function(resolve, reject) {
+      var timedOut = false;
       var timer = setTimeout(function() {
-        delete pending[id];
-        reject(new Error(method + " timed out after " + CALL_TIMEOUT_MS / 1000 + "s"));
-      }, CALL_TIMEOUT_MS);
+        var err = new Error(method + " timed out after " + timeoutMs / 1000 + "s");
+        if (onLate) {
+          // The request may still be running on the server: keep listening
+          // so a late response is delivered instead of dropped.
+          timedOut = true;
+          err.timedOut = true;
+        } else {
+          delete pending[id];
+        }
+        reject(err);
+      }, timeoutMs);
       pending[id] = {
-        resolve: function(v) { clearTimeout(timer); resolve(v); },
-        reject: function(e) { clearTimeout(timer); reject(e); }
+        resolve: function(v) {
+          clearTimeout(timer);
+          if (timedOut) onLate(v, null); else resolve(v);
+        },
+        reject: function(e) {
+          clearTimeout(timer);
+          if (timedOut) onLate(null, e); else reject(e);
+        }
       };
       post({ id: id, method: method, params: params || {} });
     });
@@ -186,9 +210,9 @@
       }
     },
 
-    callTool: function(name, args) {
+    callTool: function(name, args, opts) {
       return initialized.then(function() {
-        return request("tools/call", { name: name, arguments: args || {} });
+        return request("tools/call", { name: name, arguments: args || {} }, opts);
       });
     },
 

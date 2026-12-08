@@ -1599,3 +1599,42 @@ on_success:
 		t.Error("progress should still go to stderr")
 	}
 }
+
+func TestRecipeRun_PartialExitsNonZero(t *testing.T) {
+	setupRecipeTest(t)
+	recipeDir := t.TempDir()
+	overrideRecipesDir(t, recipeDir)
+	partial := `name: partial-recipe
+description: A soft failure
+steps:
+  - name: soft-fail
+    command: 'nonexistent-command-xyz'
+    continue_on_error: true
+  - name: after
+    command: 'version'
+on_success:
+  message: "all done"
+`
+	_ = os.WriteFile(filepath.Join(recipeDir, "partial.yaml"), []byte(partial), 0600)
+
+	cmd := NewRootCmd()
+	out := &bytes.Buffer{}
+	errOut := &bytes.Buffer{}
+	cmd.SetOut(out)
+	cmd.SetErr(errOut)
+	cmd.SetArgs([]string{"recipe", "run", "partial-recipe"})
+
+	err := cmd.Execute()
+	if err == nil {
+		t.Fatal("expected a non-zero exit for a partial run")
+	}
+	if !strings.Contains(err.Error(), "completed with 1 failed step(s): soft-fail") {
+		t.Errorf("error = %q", err.Error())
+	}
+	if strings.Contains(errOut.String(), "all done") {
+		t.Errorf("on_success message shown for a partial run: %q", errOut.String())
+	}
+	if !strings.Contains(out.String(), `"status": "partial"`) && !strings.Contains(out.String(), `"status":"partial"`) {
+		t.Errorf("result not printed with partial status: %q", out.String())
+	}
+}
