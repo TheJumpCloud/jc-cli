@@ -166,7 +166,10 @@ func runRecipeShow(cmd *cobra.Command, args []string) error {
 		return err
 	}
 
-	r := recipe.FindByName(recipes, name)
+	r, err := recipe.Resolve(recipes, name)
+	if err != nil {
+		return err
+	}
 	if r == nil {
 		available := make([]string, 0, len(recipes))
 		for _, rec := range recipes {
@@ -215,11 +218,11 @@ func runRecipeRun(cmd *cobra.Command, args []string) error {
 	if err != nil {
 		return err
 	}
-	if sk := recipe.UnparseableUserFile(name); sk != nil {
-		return recipe.UnparseableUserFileError(name, sk)
-	}
 
-	r := recipe.FindByName(recipes, name)
+	r, err := recipe.Resolve(recipes, name)
+	if err != nil {
+		return err
+	}
 	if r == nil {
 		available := make([]string, 0, len(recipes))
 		for _, rec := range recipes {
@@ -680,7 +683,10 @@ func runRecipeExport(cmd *cobra.Command, args []string) error {
 		return err
 	}
 
-	r := recipe.FindByName(recipes, name)
+	r, err := recipe.Resolve(recipes, name)
+	if err != nil {
+		return err
+	}
 	if r == nil {
 		available := make([]string, 0, len(recipes))
 		for _, rec := range recipes {

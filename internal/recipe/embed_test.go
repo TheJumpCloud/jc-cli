@@ -3,6 +3,7 @@ package recipe
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -352,5 +353,60 @@ func TestLoadBuiltIn_RecipeTemplatesRenderable(t *testing.T) {
 		if len(plans) != len(r.Steps) {
 			t.Errorf("Recipe %q: plan returned %d steps, expected %d", r.Name, len(plans), len(r.Steps))
 		}
+	}
+}
+
+func TestResolve_BrokenUserFile(t *testing.T) {
+	dir := t.TempDir()
+	orig := RecipesDir
+	RecipesDir = func() string { return dir }
+	t.Cleanup(func() { RecipesDir = orig })
+	write := func(name, body string) {
+		t.Helper()
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	load := func() []*Recipe {
+		t.Helper()
+		all, err := LoadAll()
+		if err != nil {
+			t.Fatal(err)
+		}
+		return all
+	}
+
+	// A broken .yml override: the built-in must not stand in for it.
+	write("offboard-user.yml", "name: [unclosed\n")
+	if r, err := Resolve(load(), "offboard-user"); err == nil || !strings.Contains(err.Error(), "offboard-user.yml") {
+		t.Fatalf(".yml override: r=%v err=%v", r, err)
+	}
+
+	// A valid user recipe that declares the same name is the user's own and
+	// is used, even next to the broken file.
+	write("my-offboard.yaml", "name: offboard-user\ndescription: mine\nsteps:\n  - name: s\n    command: 'version'\n")
+	r, err := Resolve(load(), "offboard-user")
+	if err != nil || r == nil || r.IsBuiltin() || r.Description != "mine" {
+		t.Fatalf("valid user recipe refused or replaced: r=%+v err=%v", r, err)
+	}
+	if err := os.Remove(filepath.Join(dir, "my-offboard.yaml")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(filepath.Join(dir, "offboard-user.yml")); err != nil {
+		t.Fatal(err)
+	}
+
+	// Documented limit: a broken file whose name differs from the recipe it
+	// was meant to define cannot be matched, so the built-in is used (with
+	// LoadFromDir's stderr warning).
+	write("my-broken-offboard.yaml", "name: [unclosed\n")
+	r, err = Resolve(load(), "offboard-user")
+	if err != nil || r == nil || !r.IsBuiltin() {
+		t.Fatalf("misnamed broken file: r=%v err=%v", r, err)
+	}
+
+	// Unknown name, no matching file: nil, nil.
+	if r, err := Resolve(load(), "no-such-recipe"); r != nil || err != nil {
+		t.Fatalf("unknown: r=%v err=%v", r, err)
 	}
 }

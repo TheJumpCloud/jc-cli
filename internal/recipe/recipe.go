@@ -30,7 +30,12 @@ type Recipe struct {
 	Steps       []Step      `yaml:"steps" json:"steps"`
 	OnSuccess   *Hook       `yaml:"on_success,omitempty" json:"on_success,omitempty"`
 	OnFailure   *Hook       `yaml:"on_failure,omitempty" json:"on_failure,omitempty"`
+
+	builtin bool // set by LoadBuiltIn; never read from YAML
 }
+
+// IsBuiltin reports whether r is one of jc's embedded recipes.
+func (r *Recipe) IsBuiltin() bool { return r != nil && r.builtin }
 
 // Parameter defines an input parameter for a recipe.
 type Parameter struct {
@@ -66,9 +71,14 @@ type StepResult struct {
 // ExecutionResult captures the outcome of running a full recipe.
 type ExecutionResult struct {
 	Recipe string `json:"recipe"`
-	// Status is "success" (every step that should run succeeded or was
-	// skipped by its when), "partial" (every step was attempted, but at least
-	// one failed under continue_on_error) or "failed" (stopped at a failed step).
+	// Status is one of:
+	//   - "success": the run reached the end and no step failed (steps whose
+	//     when condition was false are "skipped").
+	//   - "partial": the run reached the end, but at least one
+	//     continue_on_error step failed. Message names the failed steps.
+	//   - "failed": the run stopped at a failed step. Message is the
+	//     on_failure text; earlier continue_on_error failures appear only in
+	//     Steps, and the step that stopped the run is the last failed one.
 	Status  string       `json:"status"`
 	Steps   []StepResult `json:"steps"`
 	Message string       `json:"message,omitempty"`
@@ -488,11 +498,11 @@ func LoadFromDirWithSkipped(dir string) ([]*Recipe, []SkippedFile, error) {
 }
 
 // UnparseableUserFile returns the user recipe file named <name>.yaml or
-// <name>.yml if it exists but failed to parse, else nil. Callers must check it
-// before FindByName: LoadAll drops a broken user file, so a built-in recipe of
-// the same name would otherwise run in place of the one the user wrote. The
-// match is on the file name, because a file that does not parse has no
-// readable name: field.
+// <name>.yml if it exists but failed to parse, else nil. The match is on the
+// file name, because a file that does not parse has no readable name: field.
+// A broken file whose name differs from the recipe it was meant to define
+// (my-offboard.yaml meant as offboard-user) cannot be matched; LoadFromDir
+// still warns about it on stderr.
 func UnparseableUserFile(name string) *SkippedFile {
 	_, skipped, _ := LoadFromDirWithSkipped(RecipesDir())
 	for i := range skipped {
@@ -504,11 +514,37 @@ func UnparseableUserFile(name string) *SkippedFile {
 	return nil
 }
 
-// UnparseableUserFileError is the error both the CLI and the MCP server give
-// for a name that matches a user recipe file that failed to parse.
+// UnparseableUserFileError is the error every caller gives for a name that
+// matches a user recipe file that failed to parse.
 func UnparseableUserFileError(name string, sk *SkippedFile) error {
 	return fmt.Errorf("recipe %q: the user recipe file %s exists but could not be parsed: %v. "+
-		"Not running anything in its place (a built-in recipe of the same name would otherwise run); fix or remove the file", name, sk.File, sk.Err)
+		"Not using anything in its place (a built-in recipe of the same name would otherwise be used); fix or remove the file", name, sk.File, sk.Err)
+}
+
+// CheckNotStandIn returns an error when r (the recipe found for name, or nil)
+// is only there because the user's file for name failed to parse: LoadAll
+// drops a broken user file, so a built-in of the same name would stand in for
+// it. A parseable user recipe that declares name: <name> is the user's own
+// and is never refused.
+func CheckNotStandIn(name string, r *Recipe) error {
+	if r != nil && !r.IsBuiltin() {
+		return nil
+	}
+	if sk := UnparseableUserFile(name); sk != nil {
+		return UnparseableUserFileError(name, sk)
+	}
+	return nil
+}
+
+// Resolve finds name in recipes (as returned by LoadAll), refusing a
+// built-in that stands in for a broken user file. It returns (nil, nil) when
+// name is simply unknown. Every lookup of a recipe by name goes through it.
+func Resolve(recipes []*Recipe, name string) (*Recipe, error) {
+	r := FindByName(recipes, name)
+	if err := CheckNotStandIn(name, r); err != nil {
+		return nil, err
+	}
+	return r, nil
 }
 
 // FindByName searches for a recipe by name in the given list.

@@ -1,6 +1,8 @@
 package screen
 
 import (
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -131,5 +133,49 @@ func TestRecipeParamFormScreen_TabCyclesFocus(t *testing.T) {
 	s.Update(tea.KeyMsg{Type: tea.KeyTab})
 	if s.focused != 0 {
 		t.Errorf("after 3 tabs focus = %d, want 0 (wrapped)", s.focused)
+	}
+}
+
+// A built-in standing in for the user's broken file of the same name must not
+// run from the TUI either (the stderr warning is hidden by the alt screen).
+func TestRecipeParamFormScreen_RefusesBuiltinStandingInForBrokenFile(t *testing.T) {
+	builtins, err := recipe.LoadBuiltIn()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var r *recipe.Recipe
+	for _, b := range builtins {
+		required := false
+		for _, p := range b.Parameters {
+			if p.Required && p.Default == "" {
+				required = true
+			}
+		}
+		if !required {
+			r = b
+			break
+		}
+	}
+	if r == nil {
+		t.Skip("no built-in recipe without required parameters")
+	}
+	dir := t.TempDir()
+	orig := recipe.RecipesDir
+	recipe.RecipesDir = func() string { return dir }
+	t.Cleanup(func() { recipe.RecipesDir = orig })
+	if err := os.WriteFile(filepath.Join(dir, r.Name+".yaml"), []byte("name: [unclosed\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	s := NewRecipeParamFormScreen(r)
+	s.Update(tea.WindowSizeMsg{Width: 120, Height: 40})
+	_, cmd := s.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	if cmd != nil {
+		if _, ok := cmd().(tui.PushScreenMsg); ok {
+			t.Fatal("the built-in was run in place of the broken user file")
+		}
+	}
+	if !strings.Contains(s.err, "could not be parsed") {
+		t.Errorf("err = %q", s.err)
 	}
 }

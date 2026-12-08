@@ -494,7 +494,9 @@
                   failed: "Failed", unknown: "Outcome unknown" }[status];
     var div = el("div", { className: "outcome " + status });
     div.appendChild(el("strong", { textContent: label }));
-    if (status === "partial" && failedNames.length) {
+    // The server's message already names the failed steps; list them here
+    // only when it is missing.
+    if (status === "partial" && failedNames.length && !exec.message) {
       div.appendChild(el("div", { textContent: "Failed steps: " + failedNames.join(", ") }));
     }
     if (exec.message) {
@@ -580,8 +582,12 @@
       show(result);
     }).catch(function(err){
       if (err && err.timedOut) {
-        // Stay locked: running again before checking could write twice.
-        showError(OUTCOME_UNKNOWN);
+        // Keep Run locked: running again before checking could write twice.
+        // Plan is a read-only preview, so it stays usable. If the host never
+        // answers, a reload is the way out, and the message says so.
+        document.getElementById("action-plan").disabled = false;
+        showError(OUTCOME_UNKNOWN + " Run stays locked until the result arrives; " +
+          "after checking, reload the page to run again.");
         return;
       }
       // Any other rejection is the host or transport giving up (its own

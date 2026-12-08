@@ -186,7 +186,10 @@ func (s *Server) registerRecipeResources() {
 				if err != nil {
 					return nil, fmt.Errorf("loading recipes: %w", err)
 				}
-				found := recipe.FindByName(recipes, recipeName)
+				found, err := recipe.Resolve(recipes, recipeName)
+				if err != nil {
+					return nil, err
+				}
 				if found == nil {
 					return nil, fmt.Errorf("recipe %q not found", recipeName)
 				}

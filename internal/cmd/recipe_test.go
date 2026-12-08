@@ -1682,3 +1682,20 @@ steps:
 		t.Fatalf("error = %v", err)
 	}
 }
+
+// show and export resolve names the same way run does.
+func TestRecipeShowExport_BrokenOverrideRefused(t *testing.T) {
+	setupRecipeTest(t)
+	recipeDir := t.TempDir()
+	overrideRecipesDir(t, recipeDir)
+	_ = os.WriteFile(filepath.Join(recipeDir, "offboard-user.yml"), []byte("name: [unclosed"), 0600)
+	for _, sub := range []string{"show", "export"} {
+		cmd := NewRootCmd()
+		cmd.SetOut(&bytes.Buffer{})
+		cmd.SetErr(&bytes.Buffer{})
+		cmd.SetArgs([]string{"recipe", sub, "offboard-user"})
+		if err := cmd.Execute(); err == nil || !strings.Contains(err.Error(), "offboard-user.yml") {
+			t.Errorf("recipe %s: want a refusal naming the broken file, got %v", sub, err)
+		}
+	}
+}

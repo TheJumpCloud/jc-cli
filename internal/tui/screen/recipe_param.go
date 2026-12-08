@@ -142,6 +142,13 @@ func (s *RecipeParamFormScreen) submit() (tea.Model, tea.Cmd) {
 		s.err = err.Error()
 		return s, nil
 	}
+	// A built-in that only stands in for the user's broken file of the same
+	// name must not run (LoadAll dropped the broken file; its stderr warning
+	// is hidden behind the TUI's alternate screen).
+	if err := recipe.CheckNotStandIn(s.recipe.Name, s.recipe); err != nil {
+		s.err = err.Error()
+		return s, nil
+	}
 	s.err = ""
 
 	r := s.recipe

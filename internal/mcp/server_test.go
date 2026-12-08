@@ -15,6 +15,7 @@ import (
 	"github.com/zalando/go-keyring"
 
 	"github.com/TheJumpCloud/jc-cli/internal/config"
+	"github.com/TheJumpCloud/jc-cli/internal/recipe"
 )
 
 func setupTest(t *testing.T) {
@@ -1349,5 +1350,23 @@ func TestRedactParams_EmptyAndInvalid(t *testing.T) {
 	result = redactParams(json.RawMessage(`null`))
 	if string(result) != "null" {
 		t.Errorf("null should be returned as-is, got: %s", result)
+	}
+}
+
+// The per-recipe resource resolves names like recipe_run: a built-in must not
+// be served in place of the user's broken override.
+func TestMCP_ReadResource_RecipeRefusesBrokenOverride(t *testing.T) {
+	setupTest(t)
+	dir := t.TempDir()
+	orig := recipe.RecipesDir
+	recipe.RecipesDir = func() string { return dir }
+	t.Cleanup(func() { recipe.RecipesDir = orig })
+	if err := os.WriteFile(filepath.Join(dir, "offboard-user.yaml"), []byte("name: [unclosed"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	_, cs := connectTestServer(t, Options{})
+	_, err := cs.ReadResource(context.Background(), &mcp.ReadResourceParams{URI: "jc://recipes/offboard-user"})
+	if err == nil || !strings.Contains(err.Error(), "could not be parsed") {
+		t.Fatalf("want a refusal, got %v", err)
 	}
 }

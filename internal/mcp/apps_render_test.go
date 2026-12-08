@@ -516,7 +516,7 @@ func anyShows(r map[string]renderedSection, sub string) bool {
 // with the given JS expression (a result object).
 func recipeRunScenario(resultJS string) string {
 	return `
-h.byId["recipe-grid"]; // list rendered
+if (!h.byId["recipe-grid"].children.length) throw new Error("recipe list not rendered");
 const item = h.byId["recipe-grid"].children[0];
 item.on.click();
 h.setCallTool(async () => (` + resultJS + `));
@@ -549,8 +549,17 @@ func TestRecipeRunnerRender_Partial(t *testing.T) {
 			{"name": "s4", "status": "skipped"},
 		},
 	}), recipeListFixture)
+	mustShow(t, r, "outcome", "Completed with failures", "failed step(s): s1")
+	mustNotShow(t, r, "outcome", "Succeeded", "Failed steps:")
+	// Without a server message the page names the failed steps itself.
+	r = renderAppScenario(t, recipeRunnerHTML, execScenario(map[string]any{
+		"status": "partial",
+		"steps": []map[string]any{
+			{"name": "s1", "status": "failed"}, {"name": "s2", "status": "success"},
+			{"name": "s3", "status": "success"}, {"name": "s4", "status": "success"},
+		},
+	}), recipeListFixture)
 	mustShow(t, r, "outcome", "Completed with failures", "Failed steps: s1")
-	mustNotShow(t, r, "outcome", "Succeeded")
 }
 
 func TestRecipeRunnerRender_MissingAndUnknownStatus(t *testing.T) {
@@ -633,10 +642,24 @@ h.click("action-execute");
 await h.wait(5);
 `
 	r := renderAppScenario(t, recipeRunnerHTML, scenario, recipeListFixture)
-	if e := r["error"]; !e.Visible || !strings.Contains(e.Text, "Outcome unknown") || !strings.Contains(e.Text, "Check before running it again") {
+	if e := r["error"]; !e.Visible || !strings.Contains(e.Text, "Outcome unknown") || !strings.Contains(e.Text, "Check before running it again") || !strings.Contains(e.Text, "reload") {
 		t.Errorf("error = %+v", e)
 	}
 	mustNotShow(t, r, "error", "Run failed")
+}
+
+// After a timeout, Run stays locked (a second run could write twice) but the
+// read-only Plan preview does not.
+func TestRecipeRunnerRender_TimeoutKeepsPlanUsable(t *testing.T) {
+	scenario := `
+h.byId["recipe-grid"].children[0].on.click();
+h.setCallTool(() => Promise.reject(Object.assign(new Error("tools/call timed out"), { timedOut: true })));
+h.click("action-execute");
+await h.wait(5);
+if (!h.byId["action-execute"].disabled) throw new Error("Run was unlocked after a timeout");
+if (h.byId["action-plan"].disabled) throw new Error("Plan stayed locked after a timeout");
+`
+	renderAppScenario(t, recipeRunnerHTML, scenario, recipeListFixture)
 }
 
 func TestComplianceRender_AdminListCapped(t *testing.T) {
