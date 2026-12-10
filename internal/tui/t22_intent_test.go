@@ -29,6 +29,17 @@ func TestRoutingCoveredKeyIntentDropped(t *testing.T) {
 		routeUpdate(a, PopScreenMsg{})
 	}
 }
+func TestRoutingCoveredHelpIntentDropped(t *testing.T) {
+	a := NewApp(&routingScreen{name: "root"})
+	a.NewHelpScreen = func() Screen { return &routingScreen{name: "help"} }
+	cmd := routeUpdate(a, tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("?")})
+	routeUpdate(a, PushScreenMsg{Screen: &routingScreen{name: "cover"}})
+	routeUpdate(a, cmd())
+	if a.nav.Depth() != 2 || a.nav.Current().Title() != "cover" || a.nav.frames[1].help {
+		t.Fatal("stale help intent changed active frame")
+	}
+}
+
 func TestRoutingHelpUsesIdentityNotTitle(t *testing.T) {
 	a := NewApp(&routingScreen{name: "Help"})
 	a.NewHelpScreen = func() Screen { return &routingScreen{name: "Reference"} }

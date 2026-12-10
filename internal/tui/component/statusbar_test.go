@@ -22,6 +22,13 @@ func TestStatusBarPriorityAndBounds(t *testing.T) {
 	}
 }
 
+func TestStatusBarFlashReservesHelp(t *testing.T) {
+	s := StatusBar{Flash: "a very long message", HelpKey: "F1:help", Width: 15}
+	if v := s.View(); !strings.Contains(v, "F1:help") || lipgloss.Width(v) > 15 {
+		t.Fatal(v)
+	}
+}
+
 func TestStatusBar_FlashOverridesHelp(t *testing.T) {
 	sb := StatusBar{
 		Breadcrumbs: []string{"Home"},

@@ -148,7 +148,7 @@ func (a *App) update(msg tea.Msg, origin FrameScope) tea.Cmd {
 		}
 		if m.intent && origin != a.currentScope() {
 			switch msg.(type) {
-			case PushScreenMsg, PopScreenMsg, ReplaceScreenMsg, FlashMsg:
+			case PushScreenMsg, PopScreenMsg, ReplaceScreenMsg, FlashMsg, helpPushMsg:
 				return nil
 			}
 		}
@@ -185,10 +185,11 @@ func (a *App) update(msg tea.Msg, origin FrameScope) tea.Cmd {
 		}
 		if key.Matches(m, GlobalKeyMap.Help) && !textActive {
 			if a.nav.Depth() > 0 && a.nav.frames[a.nav.Depth()-1].help {
-				return scopeCmd(a.currentScope(), func() tea.Msg { return PopScreenMsg{} })
+				return scopeUpdateIntentCmd(a.currentScope(), func() tea.Msg { return PopScreenMsg{} }, true)
 			}
 			if a.NewHelpScreen != nil {
-				return scopeCmd(a.currentScope(), func() tea.Msg { return helpPushMsg{screen: a.NewHelpScreen()} })
+				help := a.NewHelpScreen()
+				return scopeUpdateIntentCmd(a.currentScope(), func() tea.Msg { return helpPushMsg{screen: help} }, true)
 			}
 		}
 	case helpPushMsg:

@@ -55,10 +55,15 @@ func verifiedOrgName(data []byte, id string) string {
 		orgs = []api.Organization{org}
 	}
 	if id != "" {
+		name, matches := "", 0
 		for _, org := range orgs {
 			if org.ID == id {
-				return strings.TrimSpace(org.DisplayName)
+				name = strings.TrimSpace(org.DisplayName)
+				matches++
 			}
+		}
+		if matches == 1 {
+			return name
 		}
 		return ""
 	}

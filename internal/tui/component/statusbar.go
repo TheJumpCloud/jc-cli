@@ -36,9 +36,17 @@ func (s StatusBar) View() string {
 		return ""
 	}
 	text := ""
+	reserved := singleLine(s.HelpKey)
+	if lipgloss.Width(reserved) > s.Width {
+		reserved = ""
+	}
+	toastWidth := s.Width
+	if reserved != "" {
+		toastWidth = max(0, s.Width-lipgloss.Width(reserved)-2)
+	}
 	if !s.Confirm && s.Flash != "" {
 		text = singleLine(s.Flash)
-		text = ansi.Truncate(text, s.Width, "")
+		text = ansi.Truncate(text, toastWidth, "")
 		switch s.Severity {
 		case Success:
 			text = style.Success.Render(text)
@@ -48,14 +56,10 @@ func (s StatusBar) View() string {
 			text = style.Error.Render(text)
 		}
 	} else if !s.Confirm && s.Loading {
-		text = ansi.Truncate("Loading...", s.Width, "")
+		text = ansi.Truncate("Loading...", toastWidth, "")
 	} else {
 		hints := strings.Split(s.Help, "  ")
 		chosen := make([]string, 0, len(hints))
-		reserved := singleLine(s.HelpKey)
-		if lipgloss.Width(reserved) > s.Width {
-			reserved = ""
-		}
 		for _, hint := range hints {
 			hint = singleLine(hint)
 			if hint == "" || hint == "·" || hint == reserved {
@@ -74,6 +78,12 @@ func (s StatusBar) View() string {
 			chosen = append(chosen, reserved)
 		}
 		text = strings.Join(chosen, "  ")
+	}
+	if !s.Confirm && (s.Flash != "" || s.Loading) && reserved != "" {
+		if text != "" {
+			text += "  "
+		}
+		text += reserved
 	}
 	// Existing callers still use breadcrumbs until the shell adopts Header.
 	crumbs := singleLine(strings.Join(s.Breadcrumbs, " > "))
