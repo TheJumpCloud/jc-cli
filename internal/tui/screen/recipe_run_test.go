@@ -1,11 +1,13 @@
 package screen
 
 import (
+	"io"
 	"strings"
 	"testing"
 
 	"github.com/TheJumpCloud/jc-cli/internal/recipe"
 	"github.com/TheJumpCloud/jc-cli/internal/tui"
+	"github.com/charmbracelet/bubbles/spinner"
 	tea "github.com/charmbracelet/bubbletea"
 )
 
@@ -217,6 +219,24 @@ func TestRecipeRunScreen_ScrollOffsetJKMoves(t *testing.T) {
 	s.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("g")})
 	if s.scrollOffset != 0 {
 		t.Errorf("after g, scrollOffset = %d, want 0", s.scrollOffset)
+	}
+}
+
+func TestRecipeRunScreen_DisposeClosesPipe(t *testing.T) {
+	s := NewRecipeRunScreen(&recipe.Recipe{Name: "t"}, nil, false)
+	s.pipeR, s.pipeW = io.Pipe()
+	s.Dispose()
+	if _, err := s.pipeW.Write([]byte("progress")); err == nil {
+		t.Fatal("write to disposed pipe succeeded")
+	}
+	s.Dispose()
+}
+
+func TestRecipeRunScreen_StopsSpinnerWhenDone(t *testing.T) {
+	s := NewRecipeRunScreen(&recipe.Recipe{Name: "t"}, nil, false)
+	s.Update(recipeDoneMsg{})
+	if _, cmd := s.Update(spinner.TickMsg{}); cmd != nil {
+		t.Fatal("spinner scheduled another tick after completion")
 	}
 }
 

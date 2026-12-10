@@ -2,6 +2,7 @@ package screen
 
 import (
 	"encoding/json"
+	"os"
 	"strings"
 	"testing"
 
@@ -35,6 +36,41 @@ func authorScreen(t *testing.T, dsl string) *WorkflowAuthoringScreen {
 	})
 	s.Update(tea.WindowSizeMsg{Width: 120, Height: 50})
 	return s
+}
+
+func TestWorkflowAuthoring_EditorUsesScopedEngine(t *testing.T) {
+	msg := wfAuthorEditor("test.json")()
+	engine, ok := msg.(tui.ScopedEngineMsg)
+	if !ok || engine.Command(tui.FrameScope{}) == nil {
+		t.Fatalf("expected scoped editor engine command, got %T", msg)
+	}
+}
+
+func TestWorkflowAuthoring_EditorUpdatesOnlyOnMessage(t *testing.T) {
+	prev := wfAuthorEditor
+	t.Cleanup(func() { wfAuthorEditor = prev })
+	wfAuthorEditor = func(path string) tea.Cmd {
+		return func() tea.Msg {
+			if err := os.WriteFile(path, []byte(authorEmailDSL), 0600); err != nil {
+				return wfAuthorEditorMsg{err: err}
+			}
+			return wfAuthorEditorMsg{}
+		}
+	}
+	s := authorScreen(t, authorTemplateDSL)
+	_, cmd := s.openEditor()
+	path := s.editorPath
+	msg := cmd()
+	if string(s.dsl) != authorTemplateDSL {
+		t.Fatal("editor command mutated the screen")
+	}
+	s.Update(msg)
+	if string(s.dsl) != authorEmailDSL || s.stage != wfAuthorStageReview {
+		t.Fatal("editor result was not applied on update")
+	}
+	if _, err := os.Stat(path); !os.IsNotExist(err) {
+		t.Fatalf("temporary file not removed: %v", err)
+	}
 }
 
 func TestWorkflowAuthoring_RowsCarryPlaceholderKinds(t *testing.T) {

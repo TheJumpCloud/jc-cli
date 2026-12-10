@@ -8,7 +8,16 @@ import (
 	tea "github.com/charmbracelet/bubbletea"
 
 	"github.com/TheJumpCloud/jc-cli/internal/apple_mdm"
+	"github.com/TheJumpCloud/jc-cli/internal/tui"
 )
+
+func TestAppleEditorUsesScopedEngine(t *testing.T) {
+	msg := applePolicyAuthorEditor("test.yaml")()
+	engine, ok := msg.(tui.ScopedEngineMsg)
+	if !ok || engine.Command(tui.FrameScope{}) == nil {
+		t.Fatalf("expected scoped editor engine command, got %T", msg)
+	}
+}
 
 func TestAuthoring_NameInput_EnterStartsEditor(t *testing.T) {
 	// Stub the editor exec so the test doesn't actually launch anything.

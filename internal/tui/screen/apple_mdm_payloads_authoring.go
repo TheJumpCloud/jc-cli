@@ -125,10 +125,14 @@ var applePolicyAuthorEditor = func(path string) tea.Cmd {
 			return applePolicyAuthorEditorMsg{err: fmt.Errorf("no editor resolvable")}
 		}
 	}
-	cmd := exec.Command(fields[0], append(fields[1:], path)...)
-	return tea.ExecProcess(cmd, func(err error) tea.Msg {
-		return applePolicyAuthorEditorMsg{err: err}
-	})
+	return func() tea.Msg {
+		return tui.ScopedEngineMsg{Command: func(scope tui.FrameScope) tea.Cmd {
+			cmd := exec.Command(fields[0], append(fields[1:], path)...)
+			return tea.ExecProcess(cmd, func(err error) tea.Msg {
+				return scope.Wrap(applePolicyAuthorEditorMsg{err: err})
+			})
+		}}
+	}
 }
 
 // resolveAppleAuthorEditor mirrors recipe_editor.go's resolution:
@@ -421,12 +425,16 @@ func (s *AppleMDMPayloadsAuthoringScreen) handleCreateFinished(msg applePolicyAu
 	return s, nil
 }
 
-// cleanupAndPop removes the temp dir then pops the screen.
-func (s *AppleMDMPayloadsAuthoringScreen) cleanupAndPop() (tea.Model, tea.Cmd) {
+func (s *AppleMDMPayloadsAuthoringScreen) Dispose() {
 	if s.tmpDir != "" {
 		_ = os.RemoveAll(s.tmpDir)
 		s.tmpDir = ""
 	}
+}
+
+// cleanupAndPop removes the temp dir then pops the screen.
+func (s *AppleMDMPayloadsAuthoringScreen) cleanupAndPop() (tea.Model, tea.Cmd) {
+	s.Dispose()
 	return s, func() tea.Msg { return tui.PopScreenMsg{} }
 }
 

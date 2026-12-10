@@ -76,7 +76,7 @@ type retryWidgetMsg struct {
 }
 
 // autoRefreshMsg triggers a full dashboard refresh on a timer.
-type autoRefreshMsg struct{}
+type autoRefreshMsg struct{ generation uint64 }
 
 // maxRetries is the maximum number of retry attempts per widget.
 const maxRetries = 3
@@ -143,7 +143,12 @@ type DashboardScreen struct {
 
 	retries map[string]int // retry count per widget key
 
-	refreshInterval time.Duration // auto-refresh interval (0 = disabled)
+	refreshInterval   time.Duration // auto-refresh interval (0 = disabled)
+	refreshGeneration uint64
+	refreshPending    bool
+	refreshCancel     chan struct{}
+	covered           bool
+	disposed          bool
 
 	gridCur  int // selected stat card index (-1 = none)
 	focusIdx int // focused widget zone index (-1 = none / cards)
@@ -182,6 +187,52 @@ func (d *DashboardScreen) SetFetcher(f *fetch.Fetcher) {
 }
 
 func (d *DashboardScreen) Title() string { return "Dashboard" }
+
+func (d *DashboardScreen) Cover() tea.Cmd {
+	d.covered = true
+	d.refreshGeneration++
+	d.refreshPending = false
+	if d.refreshCancel != nil {
+		close(d.refreshCancel)
+		d.refreshCancel = nil
+	}
+	return nil
+}
+
+func (d *DashboardScreen) Reveal() tea.Cmd {
+	if d.disposed {
+		return nil
+	}
+	d.covered = false
+	return d.scheduleAutoRefresh()
+}
+
+func (d *DashboardScreen) Dispose() {
+	d.Cover()
+	d.disposed = true
+}
+
+func (d *DashboardScreen) scheduleAutoRefresh() tea.Cmd {
+	if d.covered || d.disposed || d.refreshPending || d.refreshInterval <= 0 {
+		return nil
+	}
+	d.refreshGeneration++
+	d.refreshPending = true
+	generation := d.refreshGeneration
+	cancel := make(chan struct{})
+	d.refreshCancel = cancel
+	interval := d.refreshInterval
+	return func() tea.Msg {
+		timer := time.NewTimer(interval)
+		defer timer.Stop()
+		select {
+		case <-cancel:
+			return nil
+		case <-timer.C:
+			return autoRefreshMsg{generation: generation}
+		}
+	}
+}
 
 func (d *DashboardScreen) Init() tea.Cmd {
 	cmds := []tea.Cmd{d.spinner.Tick}
@@ -258,12 +309,7 @@ func (d *DashboardScreen) Init() tea.Cmd {
 		}, dayGen))
 	}
 
-	// Schedule auto-refresh if configured.
-	if d.refreshInterval > 0 {
-		cmds = append(cmds, tea.Tick(d.refreshInterval, func(time.Time) tea.Msg {
-			return autoRefreshMsg{}
-		}))
-	}
+	cmds = append(cmds, d.scheduleAutoRefresh())
 
 	return tea.Batch(cmds...)
 }
@@ -411,6 +457,11 @@ func (d *DashboardScreen) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return d, d.retryWidget(msg.Key)
 
 	case autoRefreshMsg:
+		if d.covered || d.disposed || !d.refreshPending || msg.generation != d.refreshGeneration {
+			return d, nil
+		}
+		d.refreshPending = false
+		d.refreshCancel = nil
 		d.userAgg = nil
 		d.deviceAgg = nil
 		d.eventCount = 0

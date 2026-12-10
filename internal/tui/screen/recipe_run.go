@@ -64,6 +64,7 @@ type RecipeRunScreen struct {
 	planText string
 
 	// Plumbing for async execution.
+	scope      tui.FrameScope
 	pipeR      *io.PipeReader
 	pipeW      *io.PipeWriter
 	pipeReader *bufio.Reader // created once when the pipe is; prevents buffered-data loss across reads
@@ -103,6 +104,17 @@ func (s *RecipeRunScreen) Title() string {
 	return "Run: " + s.recipe.Name
 }
 
+func (s *RecipeRunScreen) Mount(scope tui.FrameScope) { s.scope = scope }
+
+func (s *RecipeRunScreen) Dispose() {
+	if s.pipeR != nil {
+		_ = s.pipeR.Close()
+	}
+	if s.pipeW != nil {
+		_ = s.pipeW.Close()
+	}
+}
+
 func (s *RecipeRunScreen) Init() tea.Cmd {
 	if s.planMode {
 		plans, err := s.recipe.Plan(s.params)
@@ -134,10 +146,11 @@ func (s *RecipeRunScreen) Init() tea.Cmd {
 	// (anything read past the \n) isn't discarded between Cmd invocations.
 	s.pipeReader = bufio.NewReader(s.pipeR)
 
+	r, params, dispatcher, pipeW, scope := s.recipe, s.params, RecipeDispatcher, s.pipeW, s.scope
 	go func() {
-		result, err := s.recipe.Execute(RecipeDispatcher, s.params, s.pipeW)
-		_ = s.pipeW.Close()
-		teaProgramSend(recipeDoneMsg{result: result, err: err})
+		result, err := r.Execute(dispatcher, params, pipeW)
+		_ = pipeW.Close()
+		teaProgramSend(scope.Wrap(recipeDoneMsg{result: result, err: err}))
 	}()
 
 	// Mark step 0 as running immediately.
@@ -175,12 +188,6 @@ func (s *RecipeRunScreen) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case tea.KeyMsg:
 		switch msg.String() {
 		case "esc":
-			// Leaving the screen: the goroutine continues until the current
-			// step finishes, then exits cleanly when it writes to the closed
-			// pipe. No state is leaked.
-			if !s.done && s.pipeR != nil {
-				_ = s.pipeR.Close()
-			}
 			return s, func() tea.Msg { return tui.PopScreenMsg{} }
 		case "enter":
 			if s.done {
@@ -235,6 +242,9 @@ func (s *RecipeRunScreen) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return s, nil
 
 	case spinner.TickMsg:
+		if s.done {
+			return s, nil
+		}
 		var cmd tea.Cmd
 		s.spinner, cmd = s.spinner.Update(msg)
 		return s, cmd

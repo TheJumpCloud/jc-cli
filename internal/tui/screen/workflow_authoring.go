@@ -63,8 +63,12 @@ var wfAuthorEditor = func(path string) tea.Cmd {
 	if len(fields) == 0 {
 		return func() tea.Msg { return wfAuthorEditorMsg{err: fmt.Errorf("no editor resolvable")} }
 	}
-	cmd := exec.Command(fields[0], append(fields[1:], path)...)
-	return tea.ExecProcess(cmd, func(err error) tea.Msg { return wfAuthorEditorMsg{err: err} })
+	return func() tea.Msg {
+		return tui.ScopedEngineMsg{Command: func(scope tui.FrameScope) tea.Cmd {
+			cmd := exec.Command(fields[0], append(fields[1:], path)...)
+			return tea.ExecProcess(cmd, func(err error) tea.Msg { return scope.Wrap(wfAuthorEditorMsg{err: err}) })
+		}}
+	}
 }
 
 // resolveWorkflowAuthorEditor mirrors the recipe and Apple MDM screens:
@@ -121,7 +125,8 @@ type WorkflowAuthoringScreen struct {
 
 	// dsl is the working document: the template's, with fills applied and any
 	// $EDITOR changes folded in.
-	dsl json.RawMessage
+	dsl        json.RawMessage
+	editorPath string
 
 	result  workflow.Result
 	created string
@@ -187,6 +192,13 @@ func (s *WorkflowAuthoringScreen) buildRows() {
 }
 
 func (s *WorkflowAuthoringScreen) Title() string { return "New workflow" }
+
+func (s *WorkflowAuthoringScreen) Dispose() {
+	if s.editorPath != "" {
+		_ = os.Remove(s.editorPath)
+		s.editorPath = ""
+	}
+}
 
 func (s *WorkflowAuthoringScreen) TextInputActive() bool {
 	return s.stage == wfAuthorStageName || s.stage == wfAuthorStageFreeText
@@ -379,6 +391,22 @@ func (s *WorkflowAuthoringScreen) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 	case wfAuthorEditorMsg:
 		s.stage = wfAuthorStageReview
+		if s.editorPath != "" {
+			path := s.editorPath
+			s.editorPath = ""
+			defer os.Remove(path)
+			if m.err == nil {
+				var edited []byte
+				edited, m.err = os.ReadFile(path)
+				if m.err == nil {
+					if _, err := workflow.ParseDSL(edited); err != nil {
+						m.err = fmt.Errorf("edited document is not a valid DSL: %w", err)
+					} else {
+						s.dsl = edited
+					}
+				}
+			}
+		}
 		if m.err != nil {
 			s.err = "editor: " + m.err.Error()
 			return s, nil
@@ -586,27 +614,15 @@ func (s *WorkflowAuthoringScreen) openEditor() (tea.Model, tea.Cmd) {
 	path := f.Name()
 	if _, err := f.Write(pretty); err != nil {
 		_ = f.Close()
+		_ = os.Remove(path)
 		s.err = err.Error()
 		return s, nil
 	}
 	_ = f.Close()
 
 	s.stage = wfAuthorStageEditing
-	return s, tea.Sequence(
-		wfAuthorEditor(path),
-		func() tea.Msg {
-			edited, err := os.ReadFile(path)
-			_ = os.Remove(path)
-			if err != nil {
-				return wfAuthorEditorMsg{err: err}
-			}
-			if _, perr := workflow.ParseDSL(edited); perr != nil {
-				return wfAuthorEditorMsg{err: fmt.Errorf("edited document is not a valid DSL: %w", perr)}
-			}
-			s.dsl = edited
-			return wfAuthorEditorMsg{}
-		},
-	)
+	s.editorPath = path
+	return s, wfAuthorEditor(path)
 }
 
 func (s *WorkflowAuthoringScreen) View() string {
