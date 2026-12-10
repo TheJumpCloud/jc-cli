@@ -208,6 +208,9 @@ func (s *WorkflowAuthoringScreen) TextInputActive() bool {
 	return s.stage == wfAuthorStageName || s.stage == wfAuthorStageFreeText
 }
 
+// Confirming reports the side-effect confirmation, which owns the next key.
+func (s *WorkflowAuthoringScreen) Confirming() bool { return s.stage == wfAuthorStageConfirmRisk }
+
 // HelpKeys mirrors the stage footer into the status bar, so the keys are in
 // both places an operator might look.
 func (s *WorkflowAuthoringScreen) HelpKeys() string {
@@ -219,7 +222,7 @@ func (s *WorkflowAuthoringScreen) HelpKeys() string {
 	case wfAuthorStageFreeText:
 		return "enter:accept  esc:back"
 	case wfAuthorStageReview:
-		if s.result.OK() {
+		if s.result.OK() && writable(s.session) {
 			return "enter:create  e:edit raw DSL"
 		}
 		return "e:edit raw DSL"
@@ -812,7 +815,7 @@ func (s *WorkflowAuthoringScreen) reviewView() string {
 	}
 
 	footer := "e edit raw DSL · Esc back"
-	if s.result.OK() && s.session != nil && s.session.Role() == "" {
+	if s.result.OK() && writable(s.session) {
 		footer = "Enter create · " + footer
 	}
 	fmt.Fprintln(&b, "\n"+style.Subtitle.Render(footer))

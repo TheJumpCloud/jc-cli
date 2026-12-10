@@ -141,6 +141,7 @@ func TestOMAURIFormEdit_SubmitPUTs(t *testing.T) {
 	t.Cleanup(func() { newV2ClientForWindowsMDM = origClient })
 
 	s := NewWindowsMDMOMAURIFormScreenForEdit(decodedOMAURIPolicy(), nil)
+	s.SetSession(mdmTestSession())
 	s.Update(tea.WindowSizeMsg{Width: 100, Height: 40})
 	s.nameInput.SetValue("Widget lockdown v2")
 	s.submit()
@@ -148,9 +149,12 @@ func TestOMAURIFormEdit_SubmitPUTs(t *testing.T) {
 		t.Fatalf("submit failed: %q %q", s.rows[0].err, s.rows[1].err)
 	}
 
-	s.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'c'}})
-	msg := s.createCmd()()
-	model, _ := s.Update(msg)
+	// The confirm key authorizes and returns the one create command.
+	_, cmd := s.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'c'}})
+	if s.stage != mdmFormStageCreating || cmd == nil {
+		t.Fatalf("confirm should start the update, stage=%d err=%q", s.stage, s.writeError)
+	}
+	model, _ := s.Update(cmd().(tea.BatchMsg)[1]())
 	s = model.(*WindowsMDMOMAURIFormScreen)
 
 	if s.stage != mdmFormStageSuccess {
@@ -190,6 +194,7 @@ func TestRegistryFormEdit_PrepopulatesAndPUTs(t *testing.T) {
 		}},
 	}
 	s := NewWindowsMDMRegistryFormScreenForEdit(decoded)
+	s.SetSession(mdmTestSession())
 	if s.rows[0].location.Value() != `SOFTWARE\Policies\X` {
 		t.Errorf("location not prepopulated: %q", s.rows[0].location.Value())
 	}
@@ -203,9 +208,11 @@ func TestRegistryFormEdit_PrepopulatesAndPUTs(t *testing.T) {
 	if s.stage != mdmFormStagePreview {
 		t.Fatalf("submit failed: %q", s.rows[0].err)
 	}
-	s.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'c'}})
-	msg := s.createCmd()()
-	model, _ := s.Update(msg)
+	_, cmd := s.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'c'}})
+	if s.stage != mdmFormStageCreating || cmd == nil {
+		t.Fatalf("confirm should start the update, stage=%d err=%q", s.stage, s.writeError)
+	}
+	model, _ := s.Update(cmd().(tea.BatchMsg)[1]())
 	s = model.(*WindowsMDMRegistryFormScreen)
 	if s.stage != mdmFormStageSuccess {
 		t.Fatalf("update failed: %s", s.createErr)

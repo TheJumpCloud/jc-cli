@@ -87,7 +87,7 @@ func TestScreenFooters(t *testing.T) {
 		{"recipes", NewRecipeListScreen(), []string{"n:new  e:edit", "esc:back  /:filter  r:reload  ?:help"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			app := tui.NewApp(NewHomeScreen(nil))
+			app := tui.NewApp(NewHomeScreen(nil), mdmTestSession())
 			app.Update(tea.WindowSizeMsg{Width: 200, Height: 40})
 			app.Update(tui.PushScreenMsg{Screen: tc.screen})
 			got := app.View()

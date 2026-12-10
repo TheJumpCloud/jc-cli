@@ -93,8 +93,11 @@ func NewDeviceSettingsScreen() *DeviceSettingsScreen {
 func (s *DeviceSettingsScreen) Title() string { return "Device Settings" }
 
 // HelpKeys puts this screen's editing keys in the status bar.
+// Confirming reports the plan prompt, which owns the next key.
+func (s *DeviceSettingsScreen) Confirming() bool { return s.stage == dsStageConfirm }
+
 func (s *DeviceSettingsScreen) HelpKeys() string {
-	if s.session == nil || s.session.Role() != "" {
+	if !writable(s.session) {
 		return "r:reload"
 	}
 	if s.stage == dsStageConfirm {
@@ -352,9 +355,14 @@ func (s *DeviceSettingsScreen) updateKey(m tea.KeyMsg) (tea.Model, tea.Cmd) {
 		if s.cursor < len(s.rows)-1 {
 			s.cursor++
 		}
-	case " ", "enter":
-		s.toggleCurrent()
-	case "ctrl+s":
+	case " ", "enter", "ctrl+s":
+		if !writable(s.session) {
+			return s, writeBlockedFlash(s.session, "")
+		}
+		if m.String() != "ctrl+s" {
+			s.toggleCurrent()
+			return s, nil
+		}
 		if len(s.changed()) == 0 {
 			s.flash = "No changes."
 			return s, nil
@@ -447,7 +455,7 @@ func (s *DeviceSettingsScreen) View() string {
 	}
 
 	footer := "space toggle · Ctrl+S save · r reload · Esc back"
-	if s.session == nil || s.session.Role() != "" {
+	if !writable(s.session) {
 		footer = "r reload · Esc back"
 	}
 	fmt.Fprintln(&b, "\n"+style.Subtitle.Render(footer))

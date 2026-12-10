@@ -390,8 +390,14 @@ func (s *AppleMDMPayloadsAuthoringScreen) handleValidateFinished(msg applePolicy
 	return s, nil
 }
 
+// Confirming reports the plan preview, which owns the next key.
+func (s *AppleMDMPayloadsAuthoringScreen) Confirming() bool { return s.stage == authorStagePreview }
+
 func (s *AppleMDMPayloadsAuthoringScreen) startCreate() (tea.Model, tea.Cmd) {
 	if !s.authorizeMDM() {
+		if !writable(s.writeSession) {
+			return s, writeBlockedFlash(s.writeSession, "")
+		}
 		return s, nil
 	}
 	s.stage = authorStageCreating

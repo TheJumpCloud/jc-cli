@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/TheJumpCloud/jc-cli/internal/api"
+	"github.com/TheJumpCloud/jc-cli/internal/tui/style"
 	"github.com/charmbracelet/bubbles/key"
 	"github.com/charmbracelet/lipgloss"
 )
@@ -93,7 +94,8 @@ func TestLoadingElapsedFromInjectedClock(t *testing.T) {
 	l := Loading{Width: 60, Height: 12, Noun: "users", Started: start, Now: func() time.Time { return now },
 		SkeletonWidths: []int{10, 20, 8}, Actions: []key.Binding{bind("esc", "cancel")}}
 	out := l.View()
-	for _, want := range []string{"Loading users…", "3.2s", "esc cancel", "░░░░░░░░░░  ░░░░░░░░░░░░░░░░░░░░  ░░░░░░░░"} {
+	e := style.Glyphs().Empty
+	for _, want := range []string{"Loading users…", "3.2s", "esc cancel", strings.Repeat(e, 10) + "  " + strings.Repeat(e, 20) + "  " + strings.Repeat(e, 8)} {
 		if !strings.Contains(out, want) {
 			t.Errorf("missing %q in\n%s", want, out)
 		}

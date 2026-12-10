@@ -231,6 +231,9 @@ func (s *WindowsMDMRegistryFormScreen) handleKeyEdit(msg tea.KeyMsg) (tea.Model,
 	case "esc":
 		return s, func() tea.Msg { return tui.PopScreenMsg{} }
 	case "ctrl+s":
+		if !writable(s.writeSession) {
+			return s, writeBlockedFlash(s.writeSession, "")
+		}
 		return s.submit()
 	case "ctrl+n":
 		s.rows = append(s.rows, newWindowsRegistryRow())
@@ -431,8 +434,14 @@ func (s *WindowsMDMRegistryFormScreen) authorizeMDM() bool {
 	return true
 }
 
+// Confirming reports the plan preview, which owns the next key.
+func (s *WindowsMDMRegistryFormScreen) Confirming() bool { return s.stage == mdmFormStagePreview }
+
 func (s *WindowsMDMRegistryFormScreen) startCreate() (tea.Model, tea.Cmd) {
 	if !s.authorizeMDM() {
+		if !writable(s.writeSession) {
+			return s, writeBlockedFlash(s.writeSession, "")
+		}
 		return s, nil
 	}
 	s.stage = mdmFormStageCreating
@@ -551,7 +560,7 @@ func (s *WindowsMDMRegistryFormScreen) viewEdit() string {
 	}
 
 	fmt.Fprintln(&b, style.Subtitle.Render(
-		"Tab/↑↓ focus · Space cycle type · Ctrl-N add key · Ctrl-D remove key · Ctrl-S submit · Esc cancel"))
+		"Tab/↑↓ focus · Space cycle type · Ctrl-N add key · Ctrl-D remove key"+ifWritable(s.writeSession, " · Ctrl-S submit")+" · Esc cancel"))
 	return b.String()
 }
 
