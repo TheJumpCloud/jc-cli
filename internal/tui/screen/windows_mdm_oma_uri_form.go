@@ -2,7 +2,9 @@ package screen
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
+	"reflect"
 	"regexp"
 	"strconv"
 	"strings"
@@ -14,6 +16,7 @@ import (
 
 	"github.com/TheJumpCloud/jc-cli/internal/api"
 	"github.com/TheJumpCloud/jc-cli/internal/tui"
+	"github.com/TheJumpCloud/jc-cli/internal/tui/session"
 	"github.com/TheJumpCloud/jc-cli/internal/tui/style"
 	"github.com/TheJumpCloud/jc-cli/internal/windows_mdm"
 )
@@ -27,10 +30,14 @@ import (
 // whole draft through the same NormalizeAndValidateSettings the CLI
 // and MCP use, then previews and creates via the KLA-459 bridge.
 type WindowsMDMOMAURIFormScreen struct {
-	draft     *windowsMDMDraft
-	nameInput textinput.Model
-	rows      []windowsOMAURIRow
-	focusIdx  int // 0 = name input, 1..len(rows) = rows[i-1]
+	writeSession *session.Session
+	writePlan    session.Action
+	writeToken   *session.Authorization
+	writeError   string
+	draft        *windowsMDMDraft
+	nameInput    textinput.Model
+	rows         []windowsOMAURIRow
+	focusIdx     int // 0 = name input, 1..len(rows) = rows[i-1]
 
 	stage formStage
 
@@ -540,8 +547,10 @@ func (s *WindowsMDMOMAURIFormScreen) submit() (tea.Model, tea.Cmd) {
 	}
 
 	s.normalized = normalized
-	s.preview.SetContent(s.renderPreviewBody())
+	// The reviewed summary never renders secret policy values.
 	s.preview.GotoTop()
+	s.writePlan = s.mdmAction()
+	s.preview.SetContent(fmt.Sprintf("%s\nTarget: %s\n%s", strings.Join(s.writePlan.Argv, " "), strings.Join(s.writePlan.Targets, ", "), s.writePlan.Preview))
 	s.stage = mdmFormStagePreview
 	return s, nil
 }
@@ -560,16 +569,65 @@ func (s *WindowsMDMOMAURIFormScreen) renderPreviewBody() string {
 }
 
 func (s *WindowsMDMOMAURIFormScreen) startCreate() (tea.Model, tea.Cmd) {
+	if !s.authorizeMDM() {
+		return s, nil
+	}
 	s.stage = mdmFormStageCreating
 	return s, tea.Batch(s.spinner.Tick, s.createCmd())
 }
 
+func (s *WindowsMDMOMAURIFormScreen) SetSession(v *session.Session) {
+	s.writeSession = v
+	s.writeToken = nil
+}
+
+func (s *WindowsMDMOMAURIFormScreen) mdmAction() session.Action {
+	argv := []string{"jc", "windows-mdm", "oma-uri", "create-policy"}
+	target := s.policyName
+	if s.mode == formModeEdit {
+		argv = []string{"jc", "policies", "update"}
+		target = s.editPolicyID
+	}
+	plan, _ := json.Marshal([]any{s.policyName, s.normalized, s.mode, s.editPolicyID})
+	return session.NewAction(argv, []string{target}, plan)
+}
+
+func (s *WindowsMDMOMAURIFormScreen) authorizeMDM() bool {
+	s.writeToken = nil
+	if s.stage != mdmFormStagePreview {
+		s.writeError = "Review the plan before confirming"
+		return false
+	}
+	if s.writeSession == nil {
+		s.writeError = "Writes blocked: no session attached"
+		return false
+	}
+	action := s.mdmAction()
+	if !reflect.DeepEqual(action, s.writePlan) {
+		s.writeError = "Plan changed; review it again"
+		return false
+	}
+	token, err := s.writeSession.Authorize(action)
+	if err != nil {
+		s.writeError = fmt.Sprintf("Profile %q blocked this write: %v", s.writeSession.Profile(), err)
+		return false
+	}
+	s.writeError = ""
+	s.writeToken = token
+	return true
+}
+
 func (s *WindowsMDMOMAURIFormScreen) createCmd() tea.Cmd {
+	token, sess, action := s.writeToken, s.writeSession, s.mdmAction()
+	s.writeToken = nil
 	policyName := s.policyName
-	settings := s.normalized
+	settings := append([]windows_mdm.OMAURISetting(nil), s.normalized...)
 	mode := s.mode
 	editID := s.editPolicyID
 	return func() tea.Msg {
+		if err := token.Consume(sess, action); err != nil {
+			return windowsMDMCreateMsg{err: err}
+		}
 		client, err := newV2ClientForWindowsMDM()
 		if err != nil {
 			return windowsMDMCreateMsg{err: fmt.Errorf("building v2 client: %w", err)}
@@ -578,6 +636,9 @@ func (s *WindowsMDMOMAURIFormScreen) createCmd() tea.Cmd {
 		tmpl, err := windows_mdm.ResolveOMAURITemplate(ctx, client)
 		if err != nil {
 			return windowsMDMCreateMsg{err: fmt.Errorf("resolving template: %w", err)}
+		}
+		if err := sess.Check(action); err != nil {
+			return windowsMDMCreateMsg{err: err}
 		}
 		body := windows_mdm.BuildOMAURIPolicyBody(policyName, tmpl, settings)
 		var raw []byte
@@ -618,7 +679,10 @@ func (s *WindowsMDMOMAURIFormScreen) View() string {
 		return s.viewEdit()
 	case mdmFormStagePreview:
 		hint := style.Subtitle.Render("Preview · c to create policy · Esc back to form · j/k scroll")
-		return s.preview.View() + "\n" + hint
+		if s.writeSession == nil || s.writeSession.Check(s.writePlan) != nil {
+			hint = style.Subtitle.Render("Writes blocked · Esc to return")
+		}
+		return s.preview.View() + "\n" + hint + "\n" + style.Error.Render(s.writeError)
 	case mdmFormStageCreating:
 		verb := "Creating"
 		if s.mode == formModeEdit {

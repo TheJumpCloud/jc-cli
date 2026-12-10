@@ -3,7 +3,9 @@ package screen
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"fmt"
+	"reflect"
 	"strconv"
 	"strings"
 
@@ -14,6 +16,7 @@ import (
 
 	"github.com/TheJumpCloud/jc-cli/internal/apple_mdm"
 	"github.com/TheJumpCloud/jc-cli/internal/tui"
+	"github.com/TheJumpCloud/jc-cli/internal/tui/session"
 	"github.com/TheJumpCloud/jc-cli/internal/tui/style"
 )
 
@@ -29,10 +32,14 @@ import (
 // regex validation. Power-user shapes route through the existing
 // editor screen via Ctrl-E.
 type AppleMDMPayloadsFormScreen struct {
-	payload   apple_mdm.Payload
-	nameInput textinput.Model
-	fields    []mdmFormField
-	focusIdx  int // 0 = name input, 1..len(fields)+1 = fields[i-1]
+	writeSession *session.Session
+	writePlan    session.Action
+	writeToken   *session.Authorization
+	writeError   string
+	payload      apple_mdm.Payload
+	nameInput    textinput.Model
+	fields       []mdmFormField
+	focusIdx     int // 0 = name input, 1..len(fields)+1 = fields[i-1]
 
 	stage formStage
 
@@ -504,8 +511,10 @@ func (s *AppleMDMPayloadsFormScreen) submit() (tea.Model, tea.Cmd) {
 		return s, nil
 	}
 	s.mobileconfig = buf.Bytes()
-	s.preview.SetContent(string(s.mobileconfig))
+	// The reviewed summary never renders secret policy values.
 	s.preview.GotoTop()
+	s.writePlan = s.mdmAction()
+	s.preview.SetContent(fmt.Sprintf("%s\nTarget: %s\n%s", strings.Join(s.writePlan.Argv, " "), strings.Join(s.writePlan.Targets, ", "), s.writePlan.Preview))
 	s.stage = mdmFormStagePreview
 	return s, nil
 }
@@ -620,12 +629,58 @@ func (s *AppleMDMPayloadsFormScreen) handleKeyPreview(msg tea.KeyMsg) (tea.Model
 }
 
 func (s *AppleMDMPayloadsFormScreen) startCreate() (tea.Model, tea.Cmd) {
+	if !s.authorizeMDM() {
+		return s, nil
+	}
 	s.stage = mdmFormStageCreating
 	return s, tea.Batch(s.spinner.Tick, s.createCmd())
 }
 
+func (s *AppleMDMPayloadsFormScreen) SetSession(v *session.Session) {
+	s.writeSession = v
+	s.writeToken = nil
+}
+
+func (s *AppleMDMPayloadsFormScreen) mdmAction() session.Action {
+	argv := []string{"jc", "apple-mdm", "payloads", "create-policy"}
+	target := s.policyName
+	if s.mode == formModeEdit {
+		argv = []string{"jc", "policies", "update"}
+		target = s.editPolicyID
+	}
+	plan, _ := json.Marshal([]any{s.policyName, s.mobileconfig, s.mode, s.editPolicyID, s.editOSFamily, s.editRedispatch, s.editRemovalDisallowed})
+	return session.NewAction(argv, []string{target}, plan)
+}
+
+func (s *AppleMDMPayloadsFormScreen) authorizeMDM() bool {
+	s.writeToken = nil
+	if s.stage != mdmFormStagePreview {
+		s.writeError = "Review the plan before confirming"
+		return false
+	}
+	if s.writeSession == nil {
+		s.writeError = "Writes blocked: no session attached"
+		return false
+	}
+	action := s.mdmAction()
+	if !reflect.DeepEqual(action, s.writePlan) {
+		s.writeError = "Plan changed; review it again"
+		return false
+	}
+	token, err := s.writeSession.Authorize(action)
+	if err != nil {
+		s.writeError = fmt.Sprintf("Profile %q blocked this write: %v", s.writeSession.Profile(), err)
+		return false
+	}
+	s.writeError = ""
+	s.writeToken = token
+	return true
+}
+
 func (s *AppleMDMPayloadsFormScreen) createCmd() tea.Cmd {
-	mobileconfig := s.mobileconfig
+	token, sess, action := s.writeToken, s.writeSession, s.mdmAction()
+	s.writeToken = nil
+	mobileconfig := append([]byte(nil), s.mobileconfig...)
 	policyName := s.policyName
 	mode := s.mode
 	editID := s.editPolicyID
@@ -640,6 +695,9 @@ func (s *AppleMDMPayloadsFormScreen) createCmd() tea.Cmd {
 		redispatch = s.editRedispatch
 	}
 	return func() tea.Msg {
+		if err := token.Consume(sess, action); err != nil {
+			return applePolicyAuthorCreateMsg{err: err}
+		}
 		client, err := newV2ClientForAuthoring()
 		if err != nil {
 			return applePolicyAuthorCreateMsg{err: fmt.Errorf("building v2 client: %w", err)}
@@ -648,6 +706,9 @@ func (s *AppleMDMPayloadsFormScreen) createCmd() tea.Cmd {
 		tmpl, err := apple_mdm.ResolveCustomMDMTemplate(ctx, client, osFamily)
 		if err != nil {
 			return applePolicyAuthorCreateMsg{err: fmt.Errorf("resolving template: %w", err)}
+		}
+		if err := sess.Check(action); err != nil {
+			return applePolicyAuthorCreateMsg{err: err}
 		}
 		body := apple_mdm.BuildCustomMDMPolicyBody(policyName, tmpl, mobileconfig, redispatch)
 		var raw []byte
@@ -746,7 +807,10 @@ func (s *AppleMDMPayloadsFormScreen) View() string {
 		hint := style.Subtitle.Render(
 			fmt.Sprintf("Preview (%d bytes) · c to create policy · Esc back to form · j/k scroll",
 				len(s.mobileconfig)))
-		return s.preview.View() + "\n" + hint
+		if s.writeSession == nil || s.writeSession.Check(s.writePlan) != nil {
+			hint = style.Subtitle.Render("Writes blocked · Esc to return")
+		}
+		return s.preview.View() + "\n" + hint + "\n" + style.Error.Render(s.writeError)
 	case mdmFormStageCreating:
 		verb := "Creating"
 		if s.mode == formModeEdit {

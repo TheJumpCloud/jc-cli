@@ -6,6 +6,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/TheJumpCloud/jc-cli/internal/tui/session"
 	tea "github.com/charmbracelet/bubbletea"
 
 	"github.com/TheJumpCloud/jc-cli/internal/api"
@@ -176,6 +177,10 @@ func stubWindowsMDMClient(t *testing.T, baseURL string) {
 	t.Cleanup(func() { newV2ClientForWindowsMDM = orig })
 }
 
+func mdmTestSession() *session.Session {
+	return session.New(session.Options{Profile: "test", Lookup: func(string) (string, bool) { return "mutating", true }})
+}
+
 func TestWindowsOMAURIForm_CreateFlow(t *testing.T) {
 	posted := false
 	srv := startWindowsPolicyServer(t, func() { posted = true })
@@ -184,6 +189,7 @@ func TestWindowsOMAURIForm_CreateFlow(t *testing.T) {
 	settings := testCSPSettings()
 	draft := draftWith(settings[0])
 	s := NewWindowsMDMOMAURIFormScreen(draft)
+	s.SetSession(mdmTestSession())
 	s.Update(tea.WindowSizeMsg{Width: 100, Height: 40})
 	s.submit()
 	if s.stage != mdmFormStagePreview {
@@ -196,7 +202,7 @@ func TestWindowsOMAURIForm_CreateFlow(t *testing.T) {
 	if s.stage != mdmFormStageCreating || cmd == nil {
 		t.Fatalf("c should enter creating stage with a cmd, stage=%d", s.stage)
 	}
-	msg := s.createCmd()()
+	msg := cmd().(tea.BatchMsg)[1]()
 	model, _ := s.Update(msg)
 	s = model.(*WindowsMDMOMAURIFormScreen)
 

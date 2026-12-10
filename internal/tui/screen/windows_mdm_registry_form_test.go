@@ -91,6 +91,7 @@ func TestWindowsRegistryForm_CreateFlow(t *testing.T) {
 
 	s := NewWindowsMDMRegistryFormScreen()
 	s.Update(tea.WindowSizeMsg{Width: 100, Height: 40})
+	s.SetSession(mdmTestSession())
 	s.nameInput.SetValue("Registry TUI test")
 	s.rows[0].location.SetValue(`SOFTWARE\Policies\X`)
 	s.rows[0].name.SetValue("V")
@@ -100,8 +101,11 @@ func TestWindowsRegistryForm_CreateFlow(t *testing.T) {
 		t.Fatalf("expected preview, stage=%d err=%q", s.stage, s.rows[0].err)
 	}
 
-	s.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'c'}})
-	msg := s.createCmd()()
+	_, cmd := s.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'c'}})
+	if cmd == nil {
+		t.Fatalf("confirmation blocked: %s", s.writeError)
+	}
+	msg := cmd().(tea.BatchMsg)[1]()
 	model, _ := s.Update(msg)
 	s = model.(*WindowsMDMRegistryFormScreen)
 
