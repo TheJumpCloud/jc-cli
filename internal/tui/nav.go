@@ -110,7 +110,7 @@ type FlashMsg struct {
 }
 
 // ClearFlashMsg clears the flash message.
-type ClearFlashMsg struct{}
+type ClearFlashMsg struct{ ID uint64 }
 
 // RefreshListMsg tells a list screen to re-fetch its data after a mutation.
 type RefreshListMsg struct{}

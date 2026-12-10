@@ -24,11 +24,10 @@ Navigate resources with keyboard shortcuts:
   Esc             Go back
   q               Quit`,
 		RunE: func(cmd *cobra.Command, args []string) error {
-			// Session attachment is installed by the shell in T-2.2.
-			_ = newTUISession()
+			session := newTUISession()
 			entries := tui.BuildRegistry()
 			home := screen.NewHomeScreen(entries)
-			app := tui.NewApp(home)
+			app := tui.NewApp(home, session)
 			app.NewHelpScreen = func() tui.Screen { return screen.NewHelpScreen() }
 
 			// Wire the recipe dispatcher so the Recipes screen can execute steps.

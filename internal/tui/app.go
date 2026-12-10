@@ -4,6 +4,7 @@ import (
 	"time"
 
 	"github.com/TheJumpCloud/jc-cli/internal/tui/component"
+	"github.com/TheJumpCloud/jc-cli/internal/tui/session"
 	"github.com/charmbracelet/bubbles/key"
 	tea "github.com/charmbracelet/bubbletea"
 )
@@ -15,18 +16,24 @@ type App struct {
 	epoch, nextID uint64
 	pending       map[FrameScope][]tea.Msg
 	statusBar     component.StatusBar
+	session       *session.Session
+	flashID       uint64
 	width, height int
 	quitting      bool
 	NewHelpScreen func() Screen
 }
 
-func NewApp(homeScreen Screen) *App {
+func NewApp(homeScreen Screen, sessions ...*session.Session) *App {
 	a := &App{epoch: nextEpoch.Add(1), pending: make(map[FrameScope][]tea.Msg)}
+	if len(sessions) > 0 {
+		a.session = sessions[0]
+	}
 	a.mount(homeScreen)
 	return a
 }
 
 func (a *App) mount(s Screen) {
+	AttachSession(s, a.session)
 	a.nextID++
 	scope := FrameScope{epoch: a.epoch, id: a.nextID}
 	a.nav.Push(s)
@@ -207,10 +214,14 @@ func (a *App) update(msg tea.Msg, origin FrameScope) tea.Cmd {
 		}
 		return m.Command(origin)
 	case FlashMsg:
+		a.flashID++
+		id := a.flashID
 		a.statusBar.Flash = m.Text
-		return tea.Tick(2*time.Second, func(time.Time) tea.Msg { return ClearFlashMsg{} })
+		return tea.Tick(2*time.Second, func(time.Time) tea.Msg { return ClearFlashMsg{ID: id} })
 	case ClearFlashMsg:
-		a.statusBar.Flash = ""
+		if m.ID == a.flashID {
+			a.statusBar.Flash = ""
+		}
 		return nil
 	case RefreshListMsg:
 		var cmds []tea.Cmd
