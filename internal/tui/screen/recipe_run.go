@@ -79,6 +79,8 @@ type RecipeRunScreen struct {
 	session     *session.Session
 	action      session.Action
 	plans       []recipe.StepPlan
+	specs       []recipeStepSpec
+	readOnly    bool // every step is read-only under the session: no write gate
 	started     bool
 
 	width  int
@@ -142,7 +144,14 @@ func (s *RecipeRunScreen) Init() tea.Cmd {
 		s.done = true
 		return nil
 	}
-	s.plans = plans
+	// Captured values are unknown now; confine them to slots the plan shows.
+	specs, plans, err := buildRecipeSpecs(s.recipe, s.params, plans)
+	if err != nil {
+		s.err = err.Error()
+		s.done = true
+		return nil
+	}
+	s.plans, s.specs = plans, specs
 	payload, err := json.Marshal(plans)
 	if err != nil {
 		s.err = "could not prepare recipe plan"
@@ -150,27 +159,27 @@ func (s *RecipeRunScreen) Init() tea.Cmd {
 		return nil
 	}
 	s.action = session.NewAction([]string{"jc", "recipe", "run"}, []string{s.recipe.Name}, payload)
-	var b strings.Builder
-	for i, p := range plans {
-		args := recipe.ParseCommandArgs(p.Command)
-		path := "unrecognized command"
-		if len(args) >= 2 {
-			candidate := args[0] + " " + args[1]
-			switch candidate {
-			case "users list", "users create", "users update", "users delete", "users lock", "users unlock", "users reset-password", "users reset-mfa", "devices list", "insights query", "graph bind", "graph unbind":
-				path = candidate
-			}
-		}
-		fmt.Fprintf(&b, "  %d. %s (step name and arguments hidden)\n", i+1, path)
-	}
-	s.planText = b.String()
+	s.planText = planStepLines(specs)
 	if s.planMode {
 		s.done = true
 		return nil
 	}
-	if err := writeGuard(s.session, s.action); err != nil {
-		s.err = fmt.Sprintf("Recipe blocked: %v", err)
-		s.done = true
+	// A recipe whose steps are all read-only needs no write gate. Any step the
+	// session may not run refuses the whole run now, before the first step.
+	if s.session != nil {
+		readOnly, err := checkRecipePolicy(s.session, specs)
+		if err != nil {
+			s.err = fmt.Sprintf("Recipe blocked: %v", err)
+			s.done = true
+			return nil
+		}
+		s.readOnly = readOnly
+	}
+	if !s.readOnly {
+		if err := writeGuard(s.session, s.action); err != nil {
+			s.err = fmt.Sprintf("Recipe blocked: %v", err)
+			s.done = true
+		}
 	}
 	return nil
 }
@@ -179,9 +188,12 @@ func (s *RecipeRunScreen) start() tea.Cmd {
 	if s.started || s.done || s.planMode {
 		return nil
 	}
-	auth, err := s.session.Authorize(s.action)
-	if err == nil {
-		err = auth.Consume(s.session, s.action)
+	var err error
+	if !s.readOnly {
+		var auth *session.Authorization
+		if auth, err = s.session.Authorize(s.action); err == nil {
+			err = auth.Consume(s.session, s.action)
+		}
 	}
 	if err != nil {
 		s.err = fmt.Sprintf("Recipe blocked: %v", err)
@@ -224,20 +236,30 @@ func (s *RecipeRunScreen) start() tea.Cmd {
 // stops later steps once the screen is disposed. Dispose never waits for an
 // in-flight step: its result is dropped and the executor sees a cancellation.
 func (s *RecipeRunScreen) guardDispatcher(dispatch recipe.CommandDispatcher) recipe.CommandDispatcher {
+	var cursorMu sync.Mutex
+	next := 0 // index of the next step the plan says will run
 	return func(args []string) (string, error) {
-		// Only a command exactly present in the confirmed plan may run.
-		matched := false
-		for _, p := range s.plans {
-			if p.WouldRun && strings.Join(recipe.ParseCommandArgs(p.Command), "\x00") == strings.Join(args, "\x00") {
-				matched = true
-				break
-			}
+		// The call must be the next confirmed step, equal except in captured slots.
+		cursorMu.Lock()
+		for next < len(s.specs) && !s.specs[next].run {
+			next++
 		}
-		if !matched {
+		if next >= len(s.specs) {
+			cursorMu.Unlock()
 			return "", fmt.Errorf("recipe step does not match the confirmed plan")
 		}
-		if _, err := RecipeStepPolicy(s.session, args); err != nil {
+		spec := s.specs[next]
+		next++
+		cursorMu.Unlock()
+		if err := spec.match(args); err != nil {
+			return "", err
+		}
+		path, err := RecipeStepPolicy(s.session, args)
+		if err != nil {
 			return "", fmt.Errorf("recipe step blocked: %w", err)
+		}
+		if spec.path != "" && path != spec.path {
+			return "", fmt.Errorf("recipe step does not match the confirmed plan")
 		}
 		type result struct {
 			out string
