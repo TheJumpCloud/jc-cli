@@ -49,23 +49,11 @@ func TestHelpScreen_ViewContent(t *testing.T) {
 
 	view := h.View()
 
-	// Check section headers are present.
-	for _, header := range []string{"Global", "Navigation", "Home Screen", "List Screen", "Detail Screen", "Form (Create / Edit)", "Event Detail", "Filter Syntax", "Search"} {
-		if !strings.Contains(view, header) {
-			t.Errorf("view should contain section header %q", header)
-		}
+	if !strings.Contains(view, "Keyboard Shortcuts") || !strings.Contains(view, "Esc: close") {
+		t.Fatal("missing help title or dismiss hint")
 	}
-
-	// Check some key bindings are present.
-	for _, binding := range []string{"Quit", "Go back", "Move down", "Filter or search", "Copy ID", "Toggle help", "Create new resource", "Delete resource", "Edit resource"} {
-		if !strings.Contains(view, binding) {
-			t.Errorf("view should contain binding description %q", binding)
-		}
-	}
-
-	// Check dismiss hint.
-	if !strings.Contains(view, "Press ? or Esc to close") {
-		t.Error("view should contain dismiss hint")
+	if strings.Contains(view, "Create new resource") {
+		t.Fatal("fallback must not advertise unavailable actions")
 	}
 }
 

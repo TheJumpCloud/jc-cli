@@ -90,5 +90,11 @@ func (s StatusBar) View() string {
 	if crumbs != "" && lipgloss.Width(crumbs)+1+lipgloss.Width(text) <= s.Width {
 		text = crumbs + strings.Repeat(" ", s.Width-lipgloss.Width(crumbs)-lipgloss.Width(text)) + text
 	}
-	return style.StatusBar.Width(s.Width).Render(text)
+	barStyle := style.StatusBar
+	if style.Plain() {
+		barStyle = barStyle.BorderTop(false)
+	} else if style.Glyphs().Focus == ">" {
+		barStyle = barStyle.BorderStyle(lipgloss.ASCIIBorder())
+	}
+	return barStyle.Width(s.Width).Render(text)
 }

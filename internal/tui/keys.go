@@ -2,6 +2,7 @@ package tui
 
 import "github.com/charmbracelet/bubbles/key"
 
+// Legacy maps remain unchanged until their screen callers migrate to bindings.
 // GlobalKeys are available on all screens.
 type GlobalKeys struct {
 	Quit key.Binding
@@ -105,6 +106,43 @@ type DetailKeys struct {
 	Refresh   key.Binding
 	Copy      key.Binding
 	Export    key.Binding
+}
+
+// ContractKeyMap is the key contract for migrated screens. Legacy maps above
+// and below remain available for screens that have not yet migrated.
+var ContractKeyMap = struct {
+	Back, Home, Help, Dashboard, Delete, RemoveLink, Edit, Export, CopyID, CopyEvent, CopyCLI, Settings, Left, Right, EventExplain key.Binding
+}{
+	Back:         key.NewBinding(key.WithKeys("ctrl+o"), key.WithHelp("ctrl+o", "back")),
+	Home:         key.NewBinding(key.WithKeys("H"), key.WithHelp("H", "home")),
+	Help:         key.NewBinding(key.WithKeys("f1", "?"), key.WithHelp("f1", "help")),
+	Dashboard:    key.NewBinding(key.WithKeys("f2"), key.WithHelp("f2", "dashboard")),
+	Delete:       key.NewBinding(key.WithKeys("D"), key.WithHelp("D", "delete")),
+	RemoveLink:   key.NewBinding(key.WithKeys("D"), key.WithHelp("D", "remove link")),
+	Edit:         key.NewBinding(key.WithKeys("e"), key.WithHelp("e", "edit")),
+	Export:       key.NewBinding(key.WithKeys("ctrl+e"), key.WithHelp("ctrl+e", "export")),
+	CopyID:       key.NewBinding(key.WithKeys("y"), key.WithHelp("y", "copy id")),
+	CopyEvent:    key.NewBinding(key.WithKeys("y"), key.WithHelp("y", "copy JSON")),
+	CopyCLI:      key.NewBinding(key.WithKeys("Y"), key.WithHelp("Y", "copy CLI")),
+	Settings:     key.NewBinding(key.WithKeys(","), key.WithHelp(",", "settings")),
+	Left:         key.NewBinding(key.WithKeys("left", "h"), key.WithHelp("h/left", "left")),
+	Right:        key.NewBinding(key.WithKeys("right", "l"), key.WithHelp("l/right", "right")),
+	EventExplain: key.NewBinding(key.WithKeys("x"), key.WithHelp("x", "explain")),
+}
+
+// KeyAlias describes a temporary context-specific migration key. TeachOnly
+// aliases must never invoke an action.
+type KeyAlias struct {
+	From, To, Context, Message string
+	TeachOnly                  bool
+}
+
+var KeyMigrationAliases = []KeyAlias{
+	{"c", "y", "copy ID", "Copy ID moved to y", false},
+	{"E", "e", "edit", "Edit moved to e", false},
+	{"d", "f2", "home", "Dashboard moved to F2", false},
+	{"c", ",", "dashboard", "Settings moved to ,", false},
+	{"d", "D", "delete", "Delete moved to D", true},
 }
 
 var DetailKeyMap = DetailKeys{

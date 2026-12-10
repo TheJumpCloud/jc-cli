@@ -1,8 +1,8 @@
 package tui
 
 import (
+	"github.com/TheJumpCloud/jc-cli/internal/tui/style"
 	tea "github.com/charmbracelet/bubbletea"
-	"github.com/charmbracelet/lipgloss"
 	"testing"
 )
 
@@ -21,7 +21,10 @@ func TestResizeChromeNetOncePerChange(t *testing.T) {
 	home := &sizeSpy{mockScreen: mockScreen{title: "Home"}}
 	app := NewApp(home)
 	app.Update(tea.WindowSizeMsg{Width: 80, Height: 24})
-	want := 24 - lipgloss.Height(app.headerView()) - lipgloss.Height(app.footerView())
+	want := 21 // one header row and a two-row footer
+	if style.Plain() {
+		want = 22
+	}
 	if len(home.sizes) != 1 || home.sizes[0] != (tea.WindowSizeMsg{Width: 80, Height: want}) {
 		t.Fatalf("home sizes %v want 80x%d", home.sizes, want)
 	}

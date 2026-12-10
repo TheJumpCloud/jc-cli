@@ -4,16 +4,20 @@ import (
 	"strings"
 	"time"
 
+	"github.com/TheJumpCloud/jc-cli/internal/tui/binding"
 	"github.com/TheJumpCloud/jc-cli/internal/tui/component"
 	"github.com/TheJumpCloud/jc-cli/internal/tui/session"
-	"github.com/charmbracelet/bubbles/key"
 	tea "github.com/charmbracelet/bubbletea"
+	"github.com/charmbracelet/x/ansi"
 )
 
 // ConfirmingScreen is implemented by screens that are showing a confirmation,
 // plan or format prompt. While it reports true the shell shows only static
 // hints, so live status and toasts never cover the prompt.
 type ConfirmingScreen interface{ Confirming() bool }
+
+// BusyScreen reports work in progress to the shell chrome.
+type BusyScreen interface{ Busy() bool }
 
 func confirming(s Screen) bool {
 	c, ok := s.(ConfirmingScreen)
@@ -22,18 +26,20 @@ func confirming(s Screen) bool {
 
 // App is the top-level Bubbletea model.
 type App struct {
-	nav           NavStack
-	epoch, nextID uint64
-	pending       map[FrameScope][]tea.Msg
-	statusBar     component.StatusBar
-	header        component.Header
-	orgLookup     bool
-	sized         bool
-	session       *session.Session
-	flashID       uint64
-	width, height int
-	quitting      bool
-	NewHelpScreen func() Screen
+	nav            NavStack
+	epoch, nextID  uint64
+	pending        map[FrameScope][]tea.Msg
+	statusBar      component.StatusBar
+	header         component.Header
+	orgLookup      bool
+	sized          bool
+	session        *session.Session
+	flashID        uint64
+	width, height  int
+	quitting       bool
+	NewHelpScreen  func() Screen // retained for source compatibility
+	globals        []binding.Binding
+	MouseTranslate func(tea.MouseMsg) tea.MouseMsg
 }
 
 func NewApp(homeScreen Screen, sessions ...*session.Session) *App {
@@ -42,6 +48,7 @@ func NewApp(homeScreen Screen, sessions ...*session.Session) *App {
 		a.session = sessions[0]
 	}
 	a.mount(homeScreen)
+	a.installDefaults()
 	return a
 }
 
@@ -184,28 +191,24 @@ func (a *App) update(msg tea.Msg, origin FrameScope) tea.Cmd {
 		a.header.OrgName = m.name
 		return nil
 	case tea.KeyMsg:
-		textActive := false
-		if s, ok := a.nav.Current().(TextInputScreen); ok {
-			textActive = s.TextInputActive()
-		}
-		if (key.Matches(m, GlobalKeyMap.Quit) && !textActive) || m.String() == "ctrl+c" {
-			a.quitting = true
-			a.disposeAll()
-			return tea.Quit
-		}
-		if key.Matches(m, GlobalKeyMap.Help) && !textActive {
-			if a.nav.Depth() > 0 && a.nav.frames[a.nav.Depth()-1].help {
-				return scopeUpdateIntentCmd(a.currentScope(), func() tea.Msg { return PopScreenMsg{} }, true)
-			}
-			if a.NewHelpScreen != nil {
-				help := a.NewHelpScreen()
-				return scopeUpdateIntentCmd(a.currentScope(), func() tea.Msg { return helpPushMsg{screen: help} }, true)
-			}
+		return a.routeKey(m)
+	case tea.MouseMsg:
+		if a.MouseTranslate != nil {
+			msg = a.MouseTranslate(m)
 		}
 	case helpPushMsg:
 		cmd := a.update(PushScreenMsg{Screen: m.screen}, origin)
 		a.nav.frames[a.nav.Depth()-1].help = true
 		return cmd
+	case homeMsg:
+		if a.nav.Depth() > 1 {
+			cmd := a.update(PopScreenMsg{}, origin)
+			if a.nav.Depth() > 1 {
+				return tea.Sequence(cmd, func() tea.Msg { return homeMsg{} })
+			}
+			return cmd
+		}
+		return nil
 	case PushScreenMsg:
 		var cover tea.Cmd
 		if c, ok := a.nav.Current().(frameCoverer); ok {
@@ -296,7 +299,20 @@ func (a *App) View() string {
 		parts = append(parts, header)
 	}
 	if content := strings.TrimRight(screen.View(), "\n"); content != "" {
-		parts = append(parts, content)
+		if a.sized && a.height > 0 {
+			b := BodyBounds(a.width, a.height, header, footer)
+			lines := strings.Split(content, "\n")
+			if len(lines) > b.Height {
+				lines = lines[:b.Height]
+			}
+			for i := range lines {
+				lines[i] = ansi.Truncate(lines[i], b.Width, "")
+			}
+			content = strings.Join(lines, "\n")
+		}
+		if content != "" {
+			parts = append(parts, content)
+		}
 	}
 	if footer != "" {
 		parts = append(parts, footer)
@@ -311,53 +327,37 @@ func (a *App) headerView() string {
 	if a.session != nil {
 		h.Profile, h.OrgID, h.Region, h.Role = a.session.Profile(), a.session.OrgID(), a.session.Hosts().Region, a.session.Role()
 	}
-	if a.statusBar.Loading {
+	if a.busy() {
 		h.Activity = "Loading..."
 	}
 	return h.View()
 }
 
+func (a *App) busy() bool {
+	b, ok := a.nav.Current().(BusyScreen)
+	return a.statusBar.Loading || (ok && b.Busy())
+}
+
 func (a *App) footerView() string {
 	bar := a.statusBar
+	bar.Loading = a.busy()
 	bar.Width = a.width
 	bar.Breadcrumbs = nil
 	bar.Confirm = confirming(a.nav.Current())
 	bar.Help = a.helpText()
-	textActive := false
-	if s, ok := a.nav.Current().(TextInputScreen); ok {
-		textActive = s.TextInputActive()
-	}
-	help := GlobalKeyMap.Help.Help()
-	hint := help.Key + ":" + help.Desc
-	if GlobalKeyMap.Help.Enabled() && !textActive {
-		bar.HelpKey = hint
-	} else {
-		bar.Help = strings.ReplaceAll(bar.Help, hint, "")
+	if a.nav.Depth() == 0 || !a.nav.frames[a.nav.Depth()-1].help {
+		bar.HelpKey = "F1:help"
 	}
 	return bar.View()
 }
 
 func (a *App) helpText() string {
-	help := GlobalKeyMap.Help.Help()
-	helpHint := help.Key + ":" + help.Desc
-	base := "esc:back  " + helpHint
-	if sk, ok := a.nav.Current().(StandardKeysProvider); ok {
-		if keys := sk.StandardKeys(); keys != "" {
-			base = "esc:back  " + keys + "  " + helpHint
+	var hints []string
+	for _, b := range a.activeBindings().ShortHelp() {
+		h := b.Help()
+		if h.Key != "" && h.Desc != "" && h.Key != "F1" {
+			hints = append(hints, h.Key+":"+h.Desc)
 		}
 	}
-	if confirming(a.nav.Current()) {
-		base = "esc:cancel  " + helpHint
-	} else if a.nav.Depth() <= 1 {
-		base = "q:quit  d:dashboard  b:bookmark  /:filter  enter:open  " + helpHint
-	}
-
-	// A screen's own keys come first: they are the ones the operator cannot
-	// guess from the standard set.
-	if hp, ok := a.nav.Current().(HelpProvider); ok {
-		if extra := hp.HelpKeys(); extra != "" {
-			return extra + "  ·  " + base
-		}
-	}
-	return base
+	return strings.Join(hints, "  ")
 }
