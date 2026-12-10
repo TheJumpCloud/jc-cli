@@ -271,6 +271,13 @@ func (f *FormScreen) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 		switch msg.String() {
 		case "ctrl+s":
+			verb := "create"
+			if f.mode == "edit" {
+				verb = "update"
+			}
+			if !registryWriteAvailable(f.session, f.entry, verb) {
+				return f, writeBlockedFlash(f.session, "no authorizable CLI path for "+verb)
+			}
 			return f, f.submit()
 
 		case "esc":
@@ -477,7 +484,13 @@ func (f *FormScreen) submit() tea.Cmd {
 	if target == "" {
 		target = f.entry.Key
 	}
-	action := session.NewAction([]string{"jc", f.entry.Key, verb}, []string{target}, payload)
+	action := session.NewAction(f.entry.WritePath(verb), []string{target}, payload)
+	if !registryWriteAvailable(f.session, f.entry, verb) {
+		f.err = "Write blocked: no authorizable CLI path for " + verb
+		f.plan = nil
+		f.authorization = nil
+		return nil
+	}
 	if err := f.session.Check(action); err != nil {
 		f.err = "Write blocked: " + err.Error()
 		if f.session != nil {
@@ -576,7 +589,15 @@ func (f *FormScreen) View() string {
 	}
 
 	sb.WriteString("\n")
-	sb.WriteString(style.Help.Render(ifWritable(f.session, "ctrl+s: save  ") + "esc: cancel  j/k: navigate  h/l/←/→/space: toggle bool"))
+	verb := "create"
+	if f.mode == "edit" {
+		verb = "update"
+	}
+	save := ""
+	if registryWriteAvailable(f.session, f.entry, verb) {
+		save = "ctrl+s: save  "
+	}
+	sb.WriteString(style.Help.Render(save + "esc: cancel  j/k: navigate  h/l/←/→/space: toggle bool"))
 	sb.WriteString("\n")
 
 	return sb.String()

@@ -12,7 +12,17 @@ import (
 
 // writable reports whether write hints and write keys are offered. Server-side
 // policy is still enforced by session.Check; this only keeps the UI honest.
-func writable(s *session.Session) bool { return s != nil && s.Role() == "" }
+func writable(s *session.Session) bool { return s.Writable() }
+
+// registryWriteAvailable checks the same path and policy used at execution.
+func registryWriteAvailable(s *session.Session, e tui.ResourceEntry, verb string) bool {
+	path := e.WritePath(verb)
+	class, ok := s.Class(strings.Join(path, " "))
+	if !ok || (class != "mutating" && class != "destructive") {
+		return false
+	}
+	return s.Check(session.NewAction(path, []string{"preview"}, []byte("{}"))) == nil
+}
 
 // ifWritable returns hint only when write keys are offered.
 func ifWritable(s *session.Session, hint string) string {

@@ -3,6 +3,7 @@ package tui
 import (
 	"encoding/json"
 	"sort"
+	"strings"
 
 	"github.com/TheJumpCloud/jc-cli/internal/report"
 	"github.com/TheJumpCloud/jc-cli/internal/schema"
@@ -84,6 +85,31 @@ type ResourceEntry struct {
 	DetailViaList   bool                                      // True when the API has no GET {endpoint}/{id} — detail = list + match (e.g. /applemdms)
 	ListFunc        ListFunc                                  // Lists through the area's own package (see custom_areas.go); read-only, detail from the list
 	Authoring       bool                                      // Its screens write beyond the schema verbs (e.g. new workflow from a template), so never "(read-only)"
+}
+
+// WritePath maps a registry verb to its candidate canonical CLI path. The
+// session's manifest lookup remains authoritative about whether it exists.
+func (e ResourceEntry) WritePath(verb string) []string {
+	if verb != "create" && verb != "update" && verb != "delete" {
+		return nil
+	}
+	found := false
+	for _, v := range e.Schema.Verbs {
+		found = found || v == verb
+	}
+	if !found || e.Key == "" {
+		return nil
+	}
+	base := e.Key
+	switch e.Key {
+	case "user-groups":
+		base = "groups user"
+	case "device-groups":
+		base = "groups device"
+	case "health-rules":
+		base = "alerts rules"
+	}
+	return strings.Fields("jc " + base + " " + verb)
 }
 
 // graphSourceTypes maps TUI resource keys to V2 graph source type identifiers.

@@ -296,7 +296,10 @@ func (d *DetailScreen) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				if !writable(d.session) {
 					return d, writeBlockedFlash(d.session, "")
 				}
-				a := session.NewAction([]string{"jc", d.entry.Key, "delete"}, []string{d.id}, plan)
+				if !registryWriteAvailable(d.session, d.entry, "delete") {
+					return d, writeBlockedFlash(d.session, "no authorizable CLI path for delete")
+				}
+				a := session.NewAction(d.entry.WritePath("delete"), []string{d.id}, plan)
 				if err := d.session.Check(a); err != nil {
 					return d, d.writeBlocked(err)
 				}
@@ -337,6 +340,9 @@ func (d *DetailScreen) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			if d.data != nil && hasVerb(d.entry.Schema.Verbs, "update") {
 				if !writable(d.session) {
 					return d, writeBlockedFlash(d.session, "")
+				}
+				if !registryWriteAvailable(d.session, d.entry, "update") {
+					return d, writeBlockedFlash(d.session, "no authorizable CLI path for update")
 				}
 				form := NewFormScreen(d.entry, "edit", d.data)
 				form.SetFetcher(d.fetcher)
@@ -727,10 +733,10 @@ func (d *DetailScreen) HelpKeys() string {
 		case "ad":
 			keys = append(keys, "t:translation rules")
 		}
-		if writable(d.session) && hasVerb(d.entry.Schema.Verbs, "update") {
+		if registryWriteAvailable(d.session, d.entry, "update") {
 			keys = append(keys, "E:edit")
 		}
-		if writable(d.session) && hasVerb(d.entry.Schema.Verbs, "delete") {
+		if registryWriteAvailable(d.session, d.entry, "delete") {
 			keys = append(keys, "d:delete")
 		}
 	}
@@ -750,7 +756,7 @@ func (d *DetailScreen) View() string {
 	sb.WriteString("\n")
 	// The app-level help line is fixed by nav depth, so a screen-specific key
 	// has to advertise itself here or nobody finds it.
-	if d.entry.Key == "workflow-templates" && d.data != nil && d.session != nil && d.session.Role() == "" {
+	if d.entry.Key == "workflow-templates" && d.data != nil && writable(d.session) {
 		sb.WriteString(style.Subtitle.Render("n  create a workflow from this template"))
 		sb.WriteString("\n")
 	}
