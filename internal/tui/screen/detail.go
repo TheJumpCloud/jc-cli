@@ -475,6 +475,10 @@ func (d *DetailScreen) executeDelete() tea.Cmd {
 	a := *d.deletePlan
 	d.confirming = false
 	d.deletePlan = nil
+	// The reviewed target is authoritative: refuse if the screen now points elsewhere.
+	if len(a.Targets) != 1 || a.Targets[0] != d.id {
+		return d.writeBlocked(fmt.Errorf("delete target changed after review; press d to plan again"))
+	}
 	auth, err := d.session.Authorize(a)
 	if err != nil {
 		return d.writeBlocked(err)
@@ -485,9 +489,9 @@ func (d *DetailScreen) executeDelete() tea.Cmd {
 	guard := func() error { return auth.Consume(s, a) }
 	switch d.entry.ClientType {
 	case tui.ClientV1:
-		return d.fetcher.DeleteV1(d.entry.Key, d.entry.ListEndpoint, d.id, gen, guard)
+		return d.fetcher.DeleteV1(d.entry.Key, d.entry.ListEndpoint, a.Targets[0], gen, guard)
 	case tui.ClientV2:
-		return d.fetcher.DeleteV2(d.entry.Key, d.entry.ListEndpoint, d.id, gen, guard)
+		return d.fetcher.DeleteV2(d.entry.Key, d.entry.ListEndpoint, a.Targets[0], gen, guard)
 	default:
 		return nil
 	}

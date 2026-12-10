@@ -298,7 +298,6 @@ func guardDetailRig(t *testing.T, key string, client tui.ClientType, endpoint st
 	r.plan = func() { guardFire(d, "d") }
 	// Re-pointing the screen at another object after review must not redirect the delete.
 	r.edit = func() { d.id = "other-object" }
-	r.known = map[string]string{"edit after plan": "detail.go executeDelete deletes the live d.id, not the reviewed action target (sibling-owned file)"}
 	r.cancel = func() { guardFire(d, "esc") }
 	r.confirm = func() tea.Cmd {
 		if typed && d.confirming {

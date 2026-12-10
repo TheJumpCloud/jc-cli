@@ -35,7 +35,7 @@ Navigate resources with keyboard shortcuts:
 			// Use newRootCmdForRecipeStep which resets persistent-Set viper keys
 			// between steps so -t in step N doesn't corrupt step N+1's output
 			// format (see comments on resetViperForRecipeStep in recipe.go).
-			screen.RecipeDispatcher = newTUIRecipeDispatcher()
+			screen.RecipeDispatcher = newTUIRecipeDispatcher(session)
 
 			p := tea.NewProgram(app, tea.WithAltScreen())
 			// Register the program so the recipe-run goroutine can post
