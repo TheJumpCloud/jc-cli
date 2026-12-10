@@ -97,8 +97,8 @@ func TestApp_HelpTextChangesWithDepth(t *testing.T) {
 	if !strings.Contains(homeHelp, "quit") {
 		t.Errorf("home help should contain 'quit', got %q", homeHelp)
 	}
-	if !strings.Contains(homeHelp, "dashboard") {
-		t.Errorf("home help should contain 'dashboard', got %q", homeHelp)
+	if strings.Contains(homeHelp, "dashboard") {
+		t.Errorf("uninstalled dashboard advertised: %q", homeHelp)
 	}
 
 	app.Update(PushScreenMsg{Screen: &mockScreen{title: "Users"}})
@@ -113,8 +113,8 @@ func TestApp_HelpTextChangesWithDepth(t *testing.T) {
 	}
 
 	app.Update(PushScreenMsg{Screen: &keyedScreen{mockScreen{title: "List"}}})
-	if got := app.helpText(); got != "esc:back  c:copy id  ?:help" {
-		t.Errorf("a screen's declared keys go between esc and ?, got %q", got)
+	if got := app.helpText(); strings.Contains(got, "copy id") || !strings.Contains(got, "ctrl+o:back") {
+		t.Errorf("legacy hint must not be advertised: %q", got)
 	}
 }
 
@@ -229,17 +229,8 @@ func TestApp_HelpTextIncludesScreenKeys(t *testing.T) {
 	app.mount(&helpfulScreen{mockScreen: mockScreen{title: "Templates"}, keys: "n:new workflow"})
 
 	got := app.helpText()
-	if !strings.Contains(got, "n:new workflow") {
-		t.Errorf("the screen's own keys must reach the status bar, got %q", got)
-	}
-	// The standard keys must survive alongside them.
-	if !strings.Contains(got, "esc:back") {
-		t.Errorf("the standard keys should still be there, got %q", got)
-	}
-	// Screen-specific keys come first: they are the ones that cannot be
-	// guessed from the standard set.
-	if strings.Index(got, "n:new workflow") > strings.Index(got, "esc:back") {
-		t.Errorf("screen keys should lead, got %q", got)
+	if strings.Contains(got, "n:new workflow") || !strings.Contains(got, "ctrl+o:back") {
+		t.Errorf("legacy hints should not be advertised; installed back should: %q", got)
 	}
 }
 

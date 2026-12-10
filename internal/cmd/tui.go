@@ -6,6 +6,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/TheJumpCloud/jc-cli/internal/tui"
+	"github.com/TheJumpCloud/jc-cli/internal/tui/binding"
 	"github.com/TheJumpCloud/jc-cli/internal/tui/screen"
 )
 
@@ -23,7 +24,9 @@ func newTUICmd() *cobra.Command {
 			entries := tui.BuildRegistry()
 			home := screen.NewHomeScreen(entries)
 			app := tui.NewApp(home, session)
-			app.NewHelpScreen = func() tui.Screen { return screen.NewHelpScreen() }
+			app.InstallGlobal(binding.Binding{Key: tui.ContractKeyMap.Dashboard, Group: "Global", Priority: 12, Enabled: app.BrowseMode, Handler: func() tea.Cmd {
+				return func() tea.Msg { return tui.PushScreenMsg{Screen: screen.NewDashboardScreen()} }
+			}})
 
 			// Wire the recipe dispatcher so the Recipes screen can execute steps.
 			// Use newRootCmdForRecipeStep which resets persistent-Set viper keys
