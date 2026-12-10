@@ -116,3 +116,66 @@ Method: I ran each writer's no-session, read-only, plan-only, cancel, edit-after
 | `-ux-check` | Fails by design on 64 screen and 2 app witnesses. All classified above. |
 
 **Not checked:** a real terminal and PTY (F7, key decoding, the OSC background query). The plain/no-border behaviour of `tui.plain` beyond glyphs and the dashboard. The Windows and Apple edit-rehydration constructors, which the harness lists as not captured.
+
+---
+
+# R2 recheck at c0f2cbd
+
+## Verdict: PASS
+
+No new blockers. Probes ran in /tmp/r2b and gates in a clean copy at /tmp/r2gate. The worktree is untouched. HEAD is c0f2cbd.
+
+## B1: RESOLVED
+- **Registry × verb probe.** The probe is `TestR2AllowlistVsRegistry` in `internal/cmd/tui_paths_test.go`.
+  - 77 write verbs split into 75 authorizable and 2 hidden.
+  - The hidden two are alerts/update and service-accounts/update, whose paths are unclassified. Their hints are hidden.
+  - The earlier mismatch was 65 of 77 denied with hints still shown.
+- **Pressed keys against a fake HTTP server** (`httptest`, counting non-GET requests), driving list, detail and form screens with a writable session:
+  - All 75 shown n/E/d verbs produced exactly one guarded write at the expected method and endpoint. This covers apps, admins, commands, user-groups (`POST /usergroups`), device-groups (`/systemgroups`), ldap, radius and roles.
+  - apps/update is the one case where my probe wrote nothing. My filler typed into the immutable `name` field and hit `ErrNameImmutable`. When I edited only `displayLabel`, it issued `PUT /applications/`.
+  - Under read_only, no hint is shown and no write happens.
+  - A forced form (`NewFormScreen` with ctrl+s then y, twice) and a forced detail delete under read_only issued 0 writes.
+  - Hidden verbs with a forced form or delete on a writable session issued 0 writes.
+- **Allowlist removal.** Every `session.NewAction(` call site builds argv from code:
+  - Literals: password_policy, device_settings, apple/windows MDM, workflows, bundle apply and recipe run.
+  - `WritePath`: detail and form, where the path is built from the registry key and a fixed verb enum.
+  - No user input reaches argv, and there are no direct `session.Action{}` constructions.
+- **WritePath vs the real CLI command.** Every delete path is classified destructive and every create/update path is mutating, so none is more permissive than the CLI. The three overrides land on real commands, `jc groups user|device` and `jc alerts rules`. An unclassified path fails closed. Endpoints also line up, for example `jc user-states` uses `/bulk/userstates`.
+
+## B2: RESOLVED
+- **Built-in recipes.** With a fake dispatcher and the real command classification, every built-in recipe dispatched all planned steps for a writable profile.
+  - onboard-user ran 3 of 3: create, `groups add-member Eng --user usr123`, then get.
+  - offboarding-audit ran 4 of 4 under both a writable and a read_only profile.
+  - Under read_only, the all-read recipes ran fully: audit-*, compliance-report, mfa-enforcement-check, security-audit and password-expiry-report.
+  - Under read_only, the recipes that include a write were refused upfront with 0 dispatches, naming the step: bulk-create-users, group-sync, offboard-user and onboard-user.
+  - Upfront refusals (`buildRecipeSpecs` and `checkRecipePolicy` in `Init`) leave zero dispatches.
+- **Adversarial captures** (probe `r2h_test.go`):
+  - Captured values that cannot be confined to one argument stop the later step after the capture step has run: whitespace, `\t`, a lone `'` or `"`, NUL, C1 controls, `<no value>`, a leading `-` and `{{ .id }}`.
+  - A quoted-split value (`x" --org evil "y`) collapses into one positional argument and never becomes a flag.
+  - `$(id)`, `;` and backticks stay literal, since args are an array.
+  - Path-change and capture-in-flag-name cases are refused upfront; the existing tests also cover them.
+- **Recipe edits after confirm.** Editing, swapping or dropping steps, and editing params, stopped every changed step. Nothing outside the confirmed plan was dispatched.
+  - Editing step 2 after confirm lets step 1 run, then refuses step 2. A step appended after confirm is refused.
+  - Nothing in the TUI mutates a recipe.
+- **F4.** Read_only runs only recipes whose steps are all read-only. Any write step is refused upfront. `RecipeStepPolicy` also re-checks each step at dispatch, using `Writable()`.
+
+## New non-blocking findings
+1. **Half-run on unusable capture (Wave 3, recipe hardening).** A capture the matcher rejects after the capture step has run leaves it partially done. Built-in captures are single-line IDs, so this is theoretical. Fix: warn in the plan that a capturing step precedes a write, or add a post-capture validity check.
+2. **Capture sanitizer gap (Wave 3).** `match` rejects `unicode.IsControl` characters only, so U+202E, U+2028 and U+200B pass into the slot. The effect is one argument, with no injection. Fix: also reject Cf, Zl and Zp.
+3. **Plan redaction is keyword-based (Wave 3).** `--pw`, `-p`, `--passwd`, `--bearer` and positional `password=…` values appear in plain text in `planText`. The text is shown only to the local operator. Fix: widen the keyword list.
+4. **apps edit form (Wave 3, forms).** It offers the immutable `name` field, and the error only appears after confirm. Fix: drop `name` from the edit form.
+5. **`scanTemplate` (nit).** It does not walk `*parse.PipeNode`, so `(.cap)` is uncounted. It is still safe because the render and match check catches it. Fix: add the case for clarity.
+
+## Gates (all in /tmp/r2gate)
+| Gate | Result |
+|---|---|
+| `go build ./...` | OK |
+| `go test -count=1 ./...` | all ok |
+| `go test -race -count=1 ./internal/api/... ./internal/tui/...` | ok |
+| `NO_COLOR=1 go test -count=1 ./internal/tui/...` | ok |
+| `JC_TUI_ASCII=1 go test -count=1 ./internal/tui/...` | ok |
+| `go vet ./internal/...` | clean |
+| `gofmt -l internal` | empty |
+| `TestWriteGuardMatrix` | 199 PASS, 0 SKIP, 0 FAIL |
+
+I did not exercise the live JumpCloud API, and I did not re-run the dispose-race stress test from the first review.
