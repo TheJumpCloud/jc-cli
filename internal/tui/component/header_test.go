@@ -1,6 +1,7 @@
 package component
 
 import (
+	"github.com/TheJumpCloud/jc-cli/internal/tui/style"
 	"github.com/charmbracelet/lipgloss"
 	"strings"
 	"testing"
@@ -37,7 +38,11 @@ func TestHeaderSanitizesTerminalControls(t *testing.T) {
 func TestHeaderShortensBreadcrumbFromLeft(t *testing.T) {
 	h := Header{Profile: "p", OrgName: "o", Region: "eu", Breadcrumbs: []string{"Home", "Long category", "Users", "jdoe"}, Width: 35}
 	v := h.View()
-	if !strings.Contains(v, "… › Users › jdoe") || strings.Contains(v, "Home") {
+	want := "… › Users › jdoe"
+	if style.Glyphs().Focus == ">" {
+		want = "... > Users > jdoe"
+	}
+	if !strings.Contains(v, want) || strings.Contains(v, "Home") {
 		t.Fatal(v)
 	}
 }

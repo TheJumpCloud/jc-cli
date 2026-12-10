@@ -8,12 +8,16 @@ import (
 	"github.com/TheJumpCloud/jc-cli/internal/tui/session"
 	"github.com/charmbracelet/bubbles/key"
 	tea "github.com/charmbracelet/bubbletea"
+	"github.com/charmbracelet/x/ansi"
 )
 
 // ConfirmingScreen is implemented by screens that are showing a confirmation,
 // plan or format prompt. While it reports true the shell shows only static
 // hints, so live status and toasts never cover the prompt.
 type ConfirmingScreen interface{ Confirming() bool }
+
+// BusyScreen reports work in progress to the shell chrome.
+type BusyScreen interface{ Busy() bool }
 
 func confirming(s Screen) bool {
 	c, ok := s.(ConfirmingScreen)
@@ -296,7 +300,20 @@ func (a *App) View() string {
 		parts = append(parts, header)
 	}
 	if content := strings.TrimRight(screen.View(), "\n"); content != "" {
-		parts = append(parts, content)
+		if a.sized && a.height > 0 {
+			b := BodyBounds(a.width, a.height, header, footer)
+			lines := strings.Split(content, "\n")
+			if len(lines) > b.Height {
+				lines = lines[:b.Height]
+			}
+			for i := range lines {
+				lines[i] = ansi.Truncate(lines[i], b.Width, "")
+			}
+			content = strings.Join(lines, "\n")
+		}
+		if content != "" {
+			parts = append(parts, content)
+		}
 	}
 	if footer != "" {
 		parts = append(parts, footer)
@@ -311,14 +328,20 @@ func (a *App) headerView() string {
 	if a.session != nil {
 		h.Profile, h.OrgID, h.Region, h.Role = a.session.Profile(), a.session.OrgID(), a.session.Hosts().Region, a.session.Role()
 	}
-	if a.statusBar.Loading {
+	if a.busy() {
 		h.Activity = "Loading..."
 	}
 	return h.View()
 }
 
+func (a *App) busy() bool {
+	b, ok := a.nav.Current().(BusyScreen)
+	return a.statusBar.Loading || (ok && b.Busy())
+}
+
 func (a *App) footerView() string {
 	bar := a.statusBar
+	bar.Loading = a.busy()
 	bar.Width = a.width
 	bar.Breadcrumbs = nil
 	bar.Confirm = confirming(a.nav.Current())

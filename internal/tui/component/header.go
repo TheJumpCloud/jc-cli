@@ -4,6 +4,7 @@ import (
 	"strings"
 	"unicode"
 
+	"github.com/TheJumpCloud/jc-cli/internal/tui/style"
 	"github.com/charmbracelet/lipgloss"
 	"github.com/charmbracelet/x/ansi"
 )
@@ -71,10 +72,14 @@ func (h Header) View() string {
 	if len(crumbs) == 0 {
 		return identity
 	}
-	trail := strings.Join(crumbs, " › ")
+	separator, ellipsis := " › ", "…"
+	if style.Glyphs().Focus == ">" {
+		separator, ellipsis = " > ", "..."
+	}
+	trail := strings.Join(crumbs, separator)
 	for len(crumbs) > 1 && lipgloss.Width(trail) > available {
 		crumbs = crumbs[1:]
-		trail = "… › " + strings.Join(crumbs, " › ")
+		trail = ellipsis + separator + strings.Join(crumbs, separator)
 	}
 	if lipgloss.Width(trail) > available {
 		trail = ansi.TruncateLeft(trail, available, "")

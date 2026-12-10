@@ -2,6 +2,7 @@ package cmd
 
 import (
 	tea "github.com/charmbracelet/bubbletea"
+	"github.com/charmbracelet/lipgloss"
 	"github.com/spf13/cobra"
 
 	"github.com/TheJumpCloud/jc-cli/internal/tui"
@@ -12,19 +13,12 @@ func newTUICmd() *cobra.Command {
 	return &cobra.Command{
 		Use:   "tui",
 		Short: "Launch the interactive TUI browser",
-		Long: `Launch an interactive terminal UI for browsing JumpCloud resources.
-
-Navigate resources with keyboard shortcuts:
-  j/k or arrows  Move cursor
-  Enter           Open resource / drill into detail
-  /               Filter resources
-  s               Cycle sort field
-  a               Toggle all fields
-  r               Refresh data
-  Esc             Go back
-  q               Quit`,
+		Long:  "Launch an interactive terminal UI for browsing JumpCloud resources. Press F1 for contextual help.",
 		RunE: func(cmd *cobra.Command, args []string) error {
 			configureTUIAppearance()
+			// Resolve terminal capabilities before Bubble Tea starts reading stdin.
+			_ = lipgloss.ColorProfile()
+			_ = lipgloss.HasDarkBackground()
 			session := newTUISession()
 			entries := tui.BuildRegistry()
 			home := screen.NewHomeScreen(entries)
@@ -37,7 +31,7 @@ Navigate resources with keyboard shortcuts:
 			// format (see comments on resetViperForRecipeStep in recipe.go).
 			screen.RecipeDispatcher = newTUIRecipeDispatcher(session)
 
-			p := tea.NewProgram(app, tea.WithAltScreen())
+			p := tea.NewProgram(app, tuiProgramOptions()...)
 			// Register the program so the recipe-run goroutine can post
 			// completion messages back onto the update loop.
 			screen.RegisterTeaProgram(p)
