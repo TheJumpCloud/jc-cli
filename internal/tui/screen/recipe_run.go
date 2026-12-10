@@ -2,15 +2,18 @@ package screen
 
 import (
 	"bufio"
+	"encoding/json"
 	"fmt"
 	"io"
 	"regexp"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 
 	"github.com/TheJumpCloud/jc-cli/internal/recipe"
 	"github.com/TheJumpCloud/jc-cli/internal/tui"
+	"github.com/TheJumpCloud/jc-cli/internal/tui/session"
 	"github.com/TheJumpCloud/jc-cli/internal/tui/style"
 	"github.com/charmbracelet/bubbles/spinner"
 	tea "github.com/charmbracelet/bubbletea"
@@ -69,7 +72,12 @@ type RecipeRunScreen struct {
 	pipeR      *io.PipeReader
 	pipeW      *io.PipeWriter
 	pipeReader *bufio.Reader // created once when the pipe is; prevents buffered-data loss across reads
+	mu         sync.Mutex
 	disposed   atomic.Bool
+	session    *session.Session
+	action     session.Action
+	plans      []recipe.StepPlan
+	started    bool
 
 	width  int
 	height int
@@ -108,8 +116,12 @@ func (s *RecipeRunScreen) Title() string {
 
 func (s *RecipeRunScreen) Mount(scope tui.FrameScope) { s.scope = scope }
 
+func (s *RecipeRunScreen) SetSession(sess *session.Session) { s.session = sess }
+
 func (s *RecipeRunScreen) Dispose() {
 	s.disposed.Store(true)
+	s.mu.Lock()
+	s.mu.Unlock()
 	if s.pipeR != nil {
 		_ = s.pipeR.Close()
 	}
@@ -119,20 +131,59 @@ func (s *RecipeRunScreen) Dispose() {
 }
 
 func (s *RecipeRunScreen) Init() tea.Cmd {
-	if s.planMode {
-		plans, err := s.recipe.Plan(s.params)
-		if err != nil {
-			s.err = err.Error()
-			s.done = true
-			return nil
-		}
-		var b strings.Builder
-		recipe.RenderPlanHuman(&b, s.recipe.Name, plans)
-		s.planText = b.String()
+	plans, err := s.recipe.Plan(s.params)
+	if err != nil {
+		s.err = err.Error()
 		s.done = true
 		return nil
 	}
+	s.plans = plans
+	payload, err := json.Marshal(plans)
+	if err != nil {
+		s.err = "could not prepare recipe plan"
+		s.done = true
+		return nil
+	}
+	s.action = session.NewAction([]string{"jc", "recipe", "run"}, []string{s.recipe.Name}, payload)
+	var b strings.Builder
+	for i, p := range plans {
+		args := recipe.ParseCommandArgs(p.Command)
+		path := "unrecognized command"
+		if len(args) >= 2 {
+			candidate := args[0] + " " + args[1]
+			switch candidate {
+			case "users list", "users create", "users update", "users delete", "users lock", "users unlock", "users reset-password", "users reset-mfa", "devices list", "insights query", "graph bind", "graph unbind":
+				path = candidate
+			}
+		}
+		fmt.Fprintf(&b, "  %d. %s (step name and arguments hidden)\n", i+1, path)
+	}
+	s.planText = b.String()
+	if s.planMode {
+		s.done = true
+		return nil
+	}
+	if err := s.session.Check(s.action); err != nil {
+		s.err = fmt.Sprintf("Recipe blocked: %v", err)
+		s.done = true
+	}
+	return nil
+}
 
+func (s *RecipeRunScreen) start() tea.Cmd {
+	if s.started || s.done || s.planMode {
+		return nil
+	}
+	auth, err := s.session.Authorize(s.action)
+	if err == nil {
+		err = auth.Consume(s.session, s.action)
+	}
+	if err != nil {
+		s.err = fmt.Sprintf("Recipe blocked: %v", err)
+		s.done = true
+		return nil
+	}
+	s.started = true
 	if RecipeDispatcher == nil {
 		s.err = "recipe dispatcher not configured (internal error)"
 		s.done = true
@@ -167,6 +218,30 @@ func (s *RecipeRunScreen) Init() tea.Cmd {
 // guardDispatcher prevents subsequent steps from starting after the screen is disposed.
 func (s *RecipeRunScreen) guardDispatcher(dispatch recipe.CommandDispatcher) recipe.CommandDispatcher {
 	return func(args []string) (string, error) {
+		// Only a command exactly present in the confirmed plan may run.
+		matched := false
+		for _, p := range s.plans {
+			if p.WouldRun && strings.Join(recipe.ParseCommandArgs(p.Command), "\x00") == strings.Join(args, "\x00") {
+				matched = true
+				break
+			}
+		}
+		if !matched || len(args) < 2 || strings.HasPrefix(args[0], "-") || strings.HasPrefix(args[1], "-") {
+			return "", fmt.Errorf("recipe step does not match the confirmed plan")
+		}
+		// Global flags can redirect the CLI to a different identity or endpoint.
+		for _, arg := range args[2:] {
+			if strings.HasPrefix(arg, "-") {
+				return "", fmt.Errorf("recipe step flags are not permitted")
+			}
+		}
+		step := session.NewAction([]string{"jc", args[0], args[1]}, []string{s.recipe.Name}, s.action.Plan)
+		if err := s.session.Check(step); err != nil {
+			return "", fmt.Errorf("recipe step blocked: %w", err)
+		}
+		// Dispose marks cancellation before waiting for any in-flight dispatch.
+		s.mu.Lock()
+		defer s.mu.Unlock()
 		if s.disposed.Load() {
 			return "", fmt.Errorf("recipe cancelled")
 		}
@@ -203,6 +278,9 @@ func (s *RecipeRunScreen) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		case "esc":
 			return s, func() tea.Msg { return tui.PopScreenMsg{} }
 		case "enter":
+			if !s.started && !s.done && !s.planMode {
+				return s, s.start()
+			}
 			if s.done {
 				return s, func() tea.Msg { return tui.PopScreenMsg{} }
 			}
@@ -318,7 +396,7 @@ func (s *RecipeRunScreen) viewportHeight() int {
 // buildBodyLines assembles the scrollable body: per-step status, step output,
 // final error/summary message. Returns a slice of already-styled lines.
 func (s *RecipeRunScreen) buildBodyLines() []string {
-	if s.planMode {
+	if s.planMode || (!s.started && !s.done) {
 		out := []string{}
 		if s.err != "" {
 			out = append(out, style.Error.Render("  "+s.err))
@@ -442,6 +520,8 @@ func (s *RecipeRunScreen) View() string {
 	var keys string
 	if s.done {
 		keys = "enter: back  esc: back"
+	} else if !s.started {
+		keys = "enter: confirm recipe  esc: cancel"
 	} else {
 		keys = "esc: cancel after current step"
 	}

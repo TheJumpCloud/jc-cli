@@ -7,6 +7,7 @@ import (
 
 	"github.com/TheJumpCloud/jc-cli/internal/recipe"
 	"github.com/TheJumpCloud/jc-cli/internal/tui"
+	"github.com/TheJumpCloud/jc-cli/internal/tui/session"
 	"github.com/TheJumpCloud/jc-cli/internal/tui/style"
 	"github.com/charmbracelet/bubbles/textinput"
 	tea "github.com/charmbracelet/bubbletea"
@@ -57,6 +58,9 @@ func (s *RecipeParamFormScreen) Title() string {
 func (s *RecipeParamFormScreen) TextInputActive() bool {
 	return len(s.fields) > 0
 }
+
+// SetSession implements session.Consumer; execution is checked on the run screen.
+func (s *RecipeParamFormScreen) SetSession(*session.Session) {}
 
 func (s *RecipeParamFormScreen) Init() tea.Cmd { return nil }
 
@@ -207,7 +211,7 @@ func (s *RecipeParamFormScreen) View() string {
 			if st.When != "" {
 				marker = "?"
 			}
-			sb.WriteString(style.DimRow.Render(fmt.Sprintf("  %d.%s %s", i+1, marker, st.Name)))
+			sb.WriteString(style.DimRow.Render(fmt.Sprintf("  %d.%s (step details hidden)", i+1, marker)))
 			sb.WriteString("\n")
 		}
 	}
@@ -225,7 +229,7 @@ func (s *RecipeParamFormScreen) View() string {
 	}
 
 	sb.WriteString("\n")
-	sb.WriteString(style.DimRow.Render("  tab: next  enter: run  ctrl+p: toggle plan  esc: back"))
+	sb.WriteString(style.DimRow.Render("  tab: next  enter: review  ctrl+p: toggle plan  esc: back"))
 
 	return sb.String()
 }

@@ -44,8 +44,8 @@ func TestRecipeRunScreen_DispatcherNotConfigured(t *testing.T) {
 	r := &recipe.Recipe{Name: "t", Steps: []recipe.Step{{Name: "x", Command: "y"}}}
 	s := NewRecipeRunScreen(r, nil, false)
 	s.Init()
-	if !strings.Contains(s.err, "dispatcher not configured") {
-		t.Errorf("expected dispatcher error, got: %q", s.err)
+	if !strings.Contains(s.err, "missing session") {
+		t.Errorf("expected missing session error, got: %q", s.err)
 	}
 	if !s.done {
 		t.Error("should be marked done when dispatcher missing")
