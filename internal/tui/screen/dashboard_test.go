@@ -13,6 +13,25 @@ import (
 	"github.com/spf13/viper"
 )
 
+func TestDashboardPlainLoading(t *testing.T) {
+	style.SetPlain(true)
+	t.Cleanup(func() { style.SetPlain(false) })
+	d := NewDashboardScreen()
+	d.loading[wkUserList] = true
+	for _, width := range []int{80, 200} {
+		d.width = width
+		view := d.renderContent() + d.View()
+		for _, r := range view {
+			if r >= 0x2800 && r <= 0x28ff || r >= 0x2500 && r <= 0x259f {
+				t.Fatalf("plain dashboard contains %q: %s", r, view)
+			}
+		}
+		if !strings.Contains(view, "loading...") {
+			t.Fatal(view)
+		}
+	}
+}
+
 func TestDashboardScreen_Title(t *testing.T) {
 	d := NewDashboardScreen()
 	if d.Title() != "Dashboard" {

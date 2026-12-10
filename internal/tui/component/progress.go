@@ -13,7 +13,7 @@ type ProgressRing struct {
 	Title   string
 	Current int
 	Total   int
-	Color   lipgloss.Color
+	Color   lipgloss.TerminalColor
 	Width   int
 	Focused bool
 }
@@ -26,7 +26,7 @@ func (p ProgressRing) View() string {
 	}
 
 	color := p.Color
-	if color == "" {
+	if color == nil {
 		color = style.ColorSuccess
 	}
 
@@ -42,7 +42,7 @@ func (p ProgressRing) View() string {
 		Foreground(titleColor)
 	focusMarker := ""
 	if p.Focused {
-		focusMarker = "▸ "
+		focusMarker = style.Glyphs().Focus + " "
 	}
 	sb.WriteString(titleStyle.Render(focusMarker + p.Title))
 	sb.WriteString("\n")
@@ -55,7 +55,7 @@ func (p ProgressRing) View() string {
 
 	pctStyle := lipgloss.NewStyle().Bold(true).Foreground(color)
 	dimStyle := lipgloss.NewStyle().Foreground(style.ColorDimText)
-	sb.WriteString(pctStyle.Render(fmt.Sprintf("◉ %d%%", pct)))
+	sb.WriteString(pctStyle.Render(fmt.Sprintf("%s %d%%", style.Glyphs().Metric, pct)))
 	sb.WriteString(dimStyle.Render(fmt.Sprintf(" enrolled")))
 	sb.WriteString("\n")
 
@@ -75,8 +75,8 @@ func (p ProgressRing) View() string {
 	emptyStyle := lipgloss.NewStyle().Foreground(style.ColorBorder)
 
 	bar := "[" +
-		filledStyle.Render(strings.Repeat("█", filled)) +
-		emptyStyle.Render(strings.Repeat("░", empty)) +
+		filledStyle.Render(strings.Repeat(style.Glyphs().Filled, filled)) +
+		emptyStyle.Render(strings.Repeat(style.Glyphs().Empty, empty)) +
 		"]"
 
 	ratio := fmt.Sprintf(" %d/%d", p.Current, p.Total)

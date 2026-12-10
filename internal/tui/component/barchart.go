@@ -12,7 +12,7 @@ import (
 type BarItem struct {
 	Label string
 	Value int
-	Color lipgloss.Color
+	Color lipgloss.TerminalColor
 }
 
 // BarChart renders a horizontal bar chart with labels and counts.
@@ -46,7 +46,7 @@ func (b BarChart) View() string {
 		Foreground(titleColor)
 	focusMarker := ""
 	if b.Focused {
-		focusMarker = "▸ "
+		focusMarker = style.Glyphs().Focus + " "
 	}
 	sb.WriteString(titleStyle.Render(focusMarker + b.Title))
 	sb.WriteString("\n")
@@ -72,7 +72,7 @@ func (b BarChart) View() string {
 
 	for _, item := range b.Items {
 		color := item.Color
-		if color == "" {
+		if color == nil {
 			color = style.ColorPrimary
 		}
 
@@ -89,8 +89,8 @@ func (b BarChart) View() string {
 		filledStyle := lipgloss.NewStyle().Foreground(color)
 		emptyStyle := lipgloss.NewStyle().Foreground(style.ColorBorder)
 
-		bar := filledStyle.Render(strings.Repeat("█", filled)) +
-			emptyStyle.Render(strings.Repeat("░", empty))
+		bar := filledStyle.Render(strings.Repeat(style.Glyphs().Filled, filled)) +
+			emptyStyle.Render(strings.Repeat(style.Glyphs().Empty, empty))
 
 		count := fmt.Sprintf("%*d", countWidth, item.Value)
 		countStyle := lipgloss.NewStyle().Foreground(style.ColorText)
