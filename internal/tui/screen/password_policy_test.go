@@ -77,6 +77,7 @@ func overridePasswordPolicyClient(t *testing.T, url string) {
 func loadPasswordPolicyScreen(t *testing.T) *PasswordPolicyScreen {
 	t.Helper()
 	s := NewPasswordPolicyScreen()
+	s.SetSession(workflowTestSession())
 	s.Update(tea.WindowSizeMsg{Width: 120, Height: 50})
 	runCmd(t, s, s.loadCmd())
 	if s.stage != ppStageEdit || s.err != "" {

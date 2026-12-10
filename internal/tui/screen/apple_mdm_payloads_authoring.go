@@ -3,10 +3,12 @@ package screen
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"runtime"
 	"strings"
 
@@ -19,6 +21,7 @@ import (
 	"github.com/TheJumpCloud/jc-cli/internal/api"
 	"github.com/TheJumpCloud/jc-cli/internal/apple_mdm"
 	"github.com/TheJumpCloud/jc-cli/internal/tui"
+	"github.com/TheJumpCloud/jc-cli/internal/tui/session"
 	"github.com/TheJumpCloud/jc-cli/internal/tui/style"
 )
 
@@ -78,7 +81,11 @@ type applePolicyAuthorCreateMsg struct {
 // each step (skeleton → edited values → validated values →
 // emitted plist) builds on the previous.
 type AppleMDMPayloadsAuthoringScreen struct {
-	payload apple_mdm.Payload
+	writeSession *session.Session
+	writePlan    session.Action
+	writeToken   *session.Authorization
+	writeError   string
+	payload      apple_mdm.Payload
 
 	stage applePolicyAuthorStage
 
@@ -375,22 +382,70 @@ func (s *AppleMDMPayloadsAuthoringScreen) handleValidateFinished(msg applePolicy
 	}
 	s.values = msg.typed
 	s.mobileconfig = msg.mobileconfg
-	s.preview.SetContent(string(s.mobileconfig))
+	// The reviewed summary never renders secret policy values.
 	s.preview.GotoTop()
+	s.writePlan = s.mdmAction()
+	s.preview.SetContent(fmt.Sprintf("%s\nTarget: %s\n%s", strings.Join(s.writePlan.Argv, " "), strings.Join(s.writePlan.Targets, ", "), s.writePlan.Preview))
 	s.stage = authorStagePreview
 	return s, nil
 }
 
 func (s *AppleMDMPayloadsAuthoringScreen) startCreate() (tea.Model, tea.Cmd) {
+	if !s.authorizeMDM() {
+		return s, nil
+	}
 	s.stage = authorStageCreating
 	return s, tea.Batch(s.spinner.Tick, s.createCmd())
 }
 
+func (s *AppleMDMPayloadsAuthoringScreen) SetSession(v *session.Session) {
+	s.writeSession = v
+	s.writeToken = nil
+}
+
+func (s *AppleMDMPayloadsAuthoringScreen) mdmAction() session.Action {
+	argv := []string{"jc", "apple-mdm", "payloads", "create-policy"}
+	target := s.policyName
+
+	plan, _ := json.Marshal([]any{s.policyName, s.mobileconfig})
+	return session.NewAction(argv, []string{target}, plan)
+}
+
+func (s *AppleMDMPayloadsAuthoringScreen) authorizeMDM() bool {
+	s.writeToken = nil
+	if s.stage != authorStagePreview {
+		s.writeError = "Review the plan before confirming"
+		return false
+	}
+	if s.writeSession == nil {
+		s.writeError = "Writes blocked: no session attached"
+		return false
+	}
+	action := s.mdmAction()
+	if !reflect.DeepEqual(action, s.writePlan) {
+		s.writeError = "Plan changed; review it again"
+		return false
+	}
+	token, err := s.writeSession.Authorize(action)
+	if err != nil {
+		s.writeError = fmt.Sprintf("Profile %q blocked this write: %v", s.writeSession.Profile(), err)
+		return false
+	}
+	s.writeError = ""
+	s.writeToken = token
+	return true
+}
+
 func (s *AppleMDMPayloadsAuthoringScreen) createCmd() tea.Cmd {
+	token, sess, action := s.writeToken, s.writeSession, s.mdmAction()
+	s.writeToken = nil
 	payload := s.payload
-	mobileconfig := s.mobileconfig
+	mobileconfig := append([]byte(nil), s.mobileconfig...)
 	policyName := s.policyName
 	return func() tea.Msg {
+		if err := token.Consume(sess, action); err != nil {
+			return applePolicyAuthorCreateMsg{err: err}
+		}
 		client, err := newV2ClientForAuthoring()
 		if err != nil {
 			return applePolicyAuthorCreateMsg{err: fmt.Errorf("building v2 client: %w", err)}
@@ -399,6 +454,9 @@ func (s *AppleMDMPayloadsAuthoringScreen) createCmd() tea.Cmd {
 		tmpl, err := apple_mdm.ResolveCustomMDMTemplate(ctx, client, apple_mdm.OSFamilyDarwin)
 		if err != nil {
 			return applePolicyAuthorCreateMsg{err: fmt.Errorf("resolving template: %w", err)}
+		}
+		if err := sess.Check(action); err != nil {
+			return applePolicyAuthorCreateMsg{err: err}
 		}
 		body := apple_mdm.BuildCustomMDMPolicyBody(policyName, tmpl, mobileconfig, true /* redispatch */)
 		raw, err := client.Create(ctx, "/policies", body)
@@ -475,7 +533,10 @@ func (s *AppleMDMPayloadsAuthoringScreen) View() string {
 		hint := style.Subtitle.Render(
 			fmt.Sprintf("Preview (%d bytes) · c to create policy · e to re-edit · Esc to cancel · j/k scroll",
 				len(s.mobileconfig)))
-		return s.preview.View() + "\n" + hint
+		if s.writeSession == nil || s.writeSession.Check(s.writePlan) != nil {
+			hint = style.Subtitle.Render("Writes blocked · Esc to return")
+		}
+		return s.preview.View() + "\n" + hint + "\n" + style.Error.Render(s.writeError)
 
 	case authorStageCreating:
 		return fmt.Sprintf("%s Creating JumpCloud policy %q…", s.spinner.View(), s.policyName)

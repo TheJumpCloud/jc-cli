@@ -18,6 +18,7 @@ import (
 	"github.com/TheJumpCloud/jc-cli/internal/schema"
 	"github.com/TheJumpCloud/jc-cli/internal/text"
 	"github.com/TheJumpCloud/jc-cli/internal/tui"
+	"github.com/TheJumpCloud/jc-cli/internal/tui/session"
 	"github.com/TheJumpCloud/jc-cli/internal/tui/style"
 )
 
@@ -98,9 +99,12 @@ const (
 // only the edited passwordPolicy keys changed (round-trip contract
 // verified live 2026-07-16).
 type PasswordPolicyScreen struct {
-	stage   ppStage
-	spinner spinner.Model
-	input   textinput.Model
+	session       *session.Session
+	action        session.Action
+	authorization *session.Authorization
+	stage         ppStage
+	spinner       spinner.Model
+	input         textinput.Model
 
 	orgID    string
 	orgName  string
@@ -153,6 +157,12 @@ func (s *PasswordPolicyScreen) TextInputActive() bool { return s.stage == ppStag
 
 // HelpKeys puts this screen's editing keys in the status bar.
 func (s *PasswordPolicyScreen) HelpKeys() string {
+	if s.session == nil || s.session.Role() != "" {
+		if len(s.groupPolicies) > 0 {
+			return "g:group policies  r:reload"
+		}
+		return "r:reload"
+	}
 	switch s.stage {
 	case ppStageConfirm:
 		return "y:save  n:back"
@@ -252,11 +262,30 @@ func passwordPolicyEntry() tui.ResourceEntry {
 	}
 }
 
+func (s *PasswordPolicyScreen) SetSession(v *session.Session) { s.session = v; s.authorization = nil }
+
+func (s *PasswordPolicyScreen) saveAction() (session.Action, error) {
+	settings := make(map[string]any, len(s.settings))
+	for k, v := range s.settings {
+		settings[k] = v
+	}
+	settings["passwordPolicy"] = s.policy
+	plan, err := json.Marshal(map[string]any{"settings": settings})
+	return session.NewAction([]string{"jc", "org", "update"}, []string{s.orgID}, plan), err
+}
+
 func (s *PasswordPolicyScreen) saveCmd() tea.Cmd {
-	orgID := s.orgID
-	settings := s.settings
-	policy := s.policy
+	action, _ := s.saveAction()
+	authorization, currentSession := s.authorization, s.session
+	s.authorization = nil
 	return func() tea.Msg {
+		if err := authorization.Consume(currentSession, action); err != nil {
+			return ppSavedMsg{err: err}
+		}
+		var body map[string]any
+		if err := json.Unmarshal(action.Plan, &body); err != nil {
+			return ppSavedMsg{err: err}
+		}
 		client, err := newV1ClientForPasswordPolicy()
 		if err != nil {
 			return ppSavedMsg{err: err}
@@ -265,8 +294,7 @@ func (s *PasswordPolicyScreen) saveCmd() tea.Cmd {
 		defer cancel()
 		// Read-modify-write: full settings object with the edited
 		// policy swapped in. Never a sparse body.
-		settings["passwordPolicy"] = policy
-		if _, err := client.Update(ctx, "/organizations/"+orgID, map[string]any{"settings": settings}); err != nil {
+		if _, err := client.Update(ctx, "/organizations/"+action.Targets[0], body); err != nil {
 			return ppSavedMsg{err: err}
 		}
 		return ppSavedMsg{}
@@ -404,6 +432,13 @@ func (s *PasswordPolicyScreen) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		case ppStageConfirm:
 			switch m.String() {
 			case "y":
+				var err error
+				s.authorization, err = s.session.Authorize(s.action)
+				if err != nil {
+					s.err = fmt.Sprintf("Profile %q blocked write: %v", workflowProfile(s.session), err)
+					s.stage = ppStageEdit
+					return s, nil
+				}
 				s.stage = ppStageSaving
 				return s, tea.Batch(s.spinner.Tick, s.saveCmd())
 			case "esc", "n":
@@ -463,6 +498,15 @@ func (s *PasswordPolicyScreen) updateEdit(m tea.KeyMsg) (tea.Model, tea.Cmd) {
 			s.flash = "No changes."
 			return s, nil
 		}
+		action, err := s.saveAction()
+		if err == nil {
+			err = s.session.Check(action)
+		}
+		if err != nil {
+			s.flash = fmt.Sprintf("Profile %q blocked write: %v", workflowProfile(s.session), err)
+			return s, nil
+		}
+		s.action = action
 		s.stage = ppStageConfirm
 	}
 	return s, nil
@@ -546,6 +590,12 @@ func (s *PasswordPolicyScreen) View() string {
 	footer := "space toggle · Enter edit number · Ctrl+S save · r reload · Esc back"
 	if len(s.groupPolicies) > 0 {
 		footer = "space toggle · Enter edit number · g group policies · Ctrl+S save · r reload · Esc back"
+	}
+	if s.session == nil || s.session.Role() != "" {
+		footer = "r reload · Esc back"
+		if len(s.groupPolicies) > 0 {
+			footer = "g group policies · " + footer
+		}
 	}
 	fmt.Fprintln(&b, style.Subtitle.Render(footer))
 	return b.String()

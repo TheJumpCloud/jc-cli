@@ -2,7 +2,9 @@ package screen
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
+	"reflect"
 	"strings"
 
 	"github.com/charmbracelet/bubbles/spinner"
@@ -11,6 +13,7 @@ import (
 	tea "github.com/charmbracelet/bubbletea"
 
 	"github.com/TheJumpCloud/jc-cli/internal/tui"
+	"github.com/TheJumpCloud/jc-cli/internal/tui/session"
 	"github.com/TheJumpCloud/jc-cli/internal/tui/style"
 	"github.com/TheJumpCloud/jc-cli/internal/windows_mdm"
 )
@@ -24,8 +27,12 @@ import (
 // rejection, 32-bit DWORD range, length limits), then previews and
 // creates via the KLA-459 bridge.
 type WindowsMDMRegistryFormScreen struct {
-	nameInput textinput.Model
-	rows      []windowsRegistryRow
+	writeSession *session.Session
+	writePlan    session.Action
+	writeToken   *session.Authorization
+	writeError   string
+	nameInput    textinput.Model
+	rows         []windowsRegistryRow
 
 	// focusIdx: 0 = policy name; then rows are 3 inputs + 1 cycle
 	// each, addressed as 1 + row*4 + sub (sub: 0 location, 1 value
@@ -205,8 +212,7 @@ func (s *WindowsMDMRegistryFormScreen) handleKey(msg tea.KeyMsg) (tea.Model, tea
 			s.stage = mdmFormStageEdit
 			return s, nil
 		case "c":
-			s.stage = mdmFormStageCreating
-			return s, tea.Batch(s.spinner.Tick, s.createCmd())
+			return s.startCreate()
 		}
 		var cmd tea.Cmd
 		s.preview, cmd = s.preview.Update(msg)
@@ -376,18 +382,73 @@ func (s *WindowsMDMRegistryFormScreen) submit() (tea.Model, tea.Cmd) {
 	for _, k := range normalized {
 		fmt.Fprintf(&b, "  %s\\%s\n    = %s (%s)\n", k.Location, k.ValueName, k.Data, k.RegType)
 	}
-	s.preview.SetContent(b.String())
+	// The reviewed summary never renders secret policy values.
 	s.preview.GotoTop()
+	s.writePlan = s.mdmAction()
+	s.preview.SetContent(fmt.Sprintf("%s\nTarget: %s\n%s", strings.Join(s.writePlan.Argv, " "), strings.Join(s.writePlan.Targets, ", "), s.writePlan.Preview))
 	s.stage = mdmFormStagePreview
 	return s, nil
 }
 
+func (s *WindowsMDMRegistryFormScreen) SetSession(v *session.Session) {
+	s.writeSession = v
+	s.writeToken = nil
+}
+
+func (s *WindowsMDMRegistryFormScreen) mdmAction() session.Action {
+	argv := []string{"jc", "windows-mdm", "registry", "create-policy"}
+	target := s.policyName
+	if s.mode == formModeEdit {
+		argv = []string{"jc", "policies", "update"}
+		target = s.editPolicyID
+	}
+	plan, _ := json.Marshal([]any{s.policyName, s.normalized, s.mode, s.editPolicyID})
+	return session.NewAction(argv, []string{target}, plan)
+}
+
+func (s *WindowsMDMRegistryFormScreen) authorizeMDM() bool {
+	s.writeToken = nil
+	if s.stage != mdmFormStagePreview {
+		s.writeError = "Review the plan before confirming"
+		return false
+	}
+	if s.writeSession == nil {
+		s.writeError = "Writes blocked: no session attached"
+		return false
+	}
+	action := s.mdmAction()
+	if !reflect.DeepEqual(action, s.writePlan) {
+		s.writeError = "Plan changed; review it again"
+		return false
+	}
+	token, err := s.writeSession.Authorize(action)
+	if err != nil {
+		s.writeError = fmt.Sprintf("Profile %q blocked this write: %v", s.writeSession.Profile(), err)
+		return false
+	}
+	s.writeError = ""
+	s.writeToken = token
+	return true
+}
+
+func (s *WindowsMDMRegistryFormScreen) startCreate() (tea.Model, tea.Cmd) {
+	if !s.authorizeMDM() {
+		return s, nil
+	}
+	s.stage = mdmFormStageCreating
+	return s, tea.Batch(s.spinner.Tick, s.createCmd())
+}
 func (s *WindowsMDMRegistryFormScreen) createCmd() tea.Cmd {
+	token, sess, action := s.writeToken, s.writeSession, s.mdmAction()
+	s.writeToken = nil
 	policyName := s.policyName
-	keys := s.normalized
+	keys := append([]windows_mdm.RegistryKey(nil), s.normalized...)
 	mode := s.mode
 	editID := s.editPolicyID
 	return func() tea.Msg {
+		if err := token.Consume(sess, action); err != nil {
+			return windowsMDMCreateMsg{err: err}
+		}
 		client, err := newV2ClientForWindowsMDM()
 		if err != nil {
 			return windowsMDMCreateMsg{err: fmt.Errorf("building v2 client: %w", err)}
@@ -396,6 +457,9 @@ func (s *WindowsMDMRegistryFormScreen) createCmd() tea.Cmd {
 		tmpl, err := windows_mdm.ResolveRegistryTemplate(ctx, client)
 		if err != nil {
 			return windowsMDMCreateMsg{err: fmt.Errorf("resolving template: %w", err)}
+		}
+		if err := sess.Check(action); err != nil {
+			return windowsMDMCreateMsg{err: err}
 		}
 		body := windows_mdm.BuildRegistryPolicyBody(policyName, tmpl, keys)
 		var raw []byte
@@ -420,7 +484,10 @@ func (s *WindowsMDMRegistryFormScreen) View() string {
 		return s.viewEdit()
 	case mdmFormStagePreview:
 		hint := style.Subtitle.Render("Preview · c to create policy · Esc back to form · j/k scroll")
-		return s.preview.View() + "\n" + hint
+		if s.writeSession == nil || s.writeSession.Check(s.writePlan) != nil {
+			hint = style.Subtitle.Render("Writes blocked · Esc to return")
+		}
+		return s.preview.View() + "\n" + hint + "\n" + style.Error.Render(s.writeError)
 	case mdmFormStageCreating:
 		verb := "Creating"
 		if s.mode == formModeEdit {

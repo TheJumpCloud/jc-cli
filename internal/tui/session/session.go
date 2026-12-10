@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"strings"
 	"sync"
 
@@ -59,13 +60,29 @@ type Action struct {
 	Preview string
 }
 
+// NewAction snapshots a plan and derives a conservative preview. Opaque plans
+// are represented by a fingerprint because they cannot be safely redacted.
+func NewAction(argv, targets []string, plan []byte) Action {
+	a := Action{Argv: append([]string(nil), argv...), Targets: append([]string(nil), targets...), Plan: append([]byte(nil), plan...)}
+	sum := sha256.Sum256(plan)
+	a.Preview = fmt.Sprintf("Plan contents hidden (SHA-256 %x)", sum)
+	return a
+}
+
 // Only explicit paths are accepted; new operations require review here.
 var allowed = map[string]bool{
 	"jc users list": true, "jc devices list": true, "jc insights query": true,
 	"jc users create": true, "jc users update": true, "jc users delete": true,
 	"jc users lock": true, "jc users unlock": true, "jc users reset-password": true,
 	"jc users reset-mfa": true, "jc graph bind": true, "jc graph unbind": true,
-	"jc recipe run":   true,
+	"jc recipe run": true, "jc bundle apply": true,
+	"jc devices update": true, "jc devices delete": true,
+	"jc devices settings sign-in set": true, "jc devices settings password-sync set": true,
+	"jc org update": true, "jc workflows create": true,
+	"jc iplists create": true, "jc iplists update": true, "jc iplists delete": true,
+	"jc policies create": true, "jc policies update": true, "jc policies delete": true,
+	"jc apple-mdm payloads create-policy":  true,
+	"jc windows-mdm oma-uri create-policy": true, "jc windows-mdm registry create-policy": true,
 	"local bookmarks": true,
 }
 
@@ -78,8 +95,13 @@ func (s *Session) Check(a Action) error {
 	if path == "local bookmarks" {
 		return nil
 	}
-	if s == nil || s.options.Profile == "" || s.options.Lookup == nil {
+	if s == nil || s.options.Lookup == nil {
 		return errors.New("missing session or command classification")
+	}
+	// An environment key alone does not prove which profile's policy applies.
+	// Fail closed until the session carries a verified credential identity.
+	if s.options.Profile == "" {
+		return errors.New("writes blocked: no profile is attached to this session")
 	}
 	class, ok := s.options.Lookup(path)
 	if !ok {
@@ -90,7 +112,7 @@ func (s *Session) Check(a Action) error {
 		return nil
 	case "mutating", "destructive":
 		if s.options.Role != "" {
-			return errors.New("profile does not permit tenant writes")
+			return fmt.Errorf("profile %q does not permit tenant writes", s.options.Profile)
 		}
 		if len(a.Plan) == 0 || len(a.Targets) == 0 {
 			return errors.New("write requires a plan and stable targets")

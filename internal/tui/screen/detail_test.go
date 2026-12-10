@@ -566,6 +566,7 @@ func TestDetailScreen_AssocCacheAvoidsFetch(t *testing.T) {
 
 func TestDetailScreen_DeleteConfirm(t *testing.T) {
 	d := NewDetailScreen(testUserEntry(), "abc123def456abc123def456", "alice")
+	d.SetSession(genericTestSession())
 	d.data = json.RawMessage(`{"_id":"abc123def456abc123def456","username":"alice"}`)
 	d.Update(tea.WindowSizeMsg{Width: 80, Height: 40})
 
@@ -663,6 +664,7 @@ func TestDetailScreen_DeleteError(t *testing.T) {
 
 func TestDetailScreen_EditPushesForm(t *testing.T) {
 	d := NewDetailScreen(testUserEntry(), "abc123def456abc123def456", "alice")
+	d.SetSession(genericTestSession())
 	d.data = json.RawMessage(`{"_id":"abc123def456abc123def456","username":"alice","email":"alice@example.com"}`)
 	d.Update(tea.WindowSizeMsg{Width: 80, Height: 40})
 

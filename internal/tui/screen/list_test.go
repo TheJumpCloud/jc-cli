@@ -435,6 +435,7 @@ func TestListScreen_CreatePushesForm(t *testing.T) {
 	}
 
 	ls := NewListScreen(entry)
+	ls.SetSession(genericTestSession())
 	ls.Update(tea.WindowSizeMsg{Width: 120, Height: 40})
 
 	_, cmd := ls.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("n")})

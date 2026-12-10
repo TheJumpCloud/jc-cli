@@ -11,6 +11,7 @@ import (
 	"github.com/TheJumpCloud/jc-cli/internal/tui"
 	"github.com/TheJumpCloud/jc-cli/internal/tui/component"
 	"github.com/TheJumpCloud/jc-cli/internal/tui/fetch"
+	"github.com/TheJumpCloud/jc-cli/internal/tui/session"
 	"github.com/TheJumpCloud/jc-cli/internal/tui/style"
 	"github.com/TheJumpCloud/jc-cli/internal/workflow"
 	"github.com/charmbracelet/bubbles/key"
@@ -36,9 +37,13 @@ type DetailScreen struct {
 	height     int
 	ready      bool
 
-	exporting  bool
-	confirming bool  // delete confirmation active
-	deleteGen  int64 // generation for the in-flight delete
+	exporting   bool
+	confirming  bool  // delete confirmation active
+	deleteGen   int64 // generation for the in-flight delete
+	session     *session.Session
+	deletePlan  *session.Action
+	deleteInput string
+	deleteTyped bool
 
 	// Associations tab state.
 	activeTab      int // 0=fields, 1=associations
@@ -50,6 +55,12 @@ type DetailScreen struct {
 	assocTable     component.Table
 	assocGen       int64
 	assocNames     map[string]string // id → resolved name (shared across target types)
+}
+
+func (d *DetailScreen) SetSession(s *session.Session) {
+	d.session = s
+	d.confirming = false
+	d.deletePlan = nil
 }
 
 // NewDetailScreen creates a detail screen for a specific resource.
@@ -213,11 +224,36 @@ func (d *DetailScreen) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 		// Delete confirmation mode.
 		if d.confirming {
+			if msg.String() == "esc" {
+				d.confirming = false
+				d.deletePlan = nil
+				return d, nil
+			}
+			if (d.entry.Key == "users" || d.entry.Key == "devices") && !d.deleteTyped {
+				switch msg.Type {
+				case tea.KeyEnter:
+					label := d.name
+					if label == "" {
+						label = d.id
+					}
+					if d.deleteInput == label {
+						d.deleteTyped = true
+					} else {
+						d.deleteInput = ""
+					}
+				case tea.KeyBackspace:
+					r := []rune(d.deleteInput)
+					if len(r) > 0 {
+						d.deleteInput = string(r[:len(r)-1])
+					}
+				case tea.KeyRunes:
+					d.deleteInput += string(msg.Runes)
+				}
+				return d, nil
+			}
 			if msg.String() == "y" {
 				return d, d.executeDelete()
 			}
-			// Any other key cancels.
-			d.confirming = false
 			return d, nil
 		}
 
@@ -256,6 +292,14 @@ func (d *DetailScreen) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 		case msg.String() == "d":
 			if d.data != nil && hasVerb(d.entry.Schema.Verbs, "delete") {
+				plan, _ := json.Marshal(map[string]string{"operation": "delete", "id": d.id})
+				a := session.NewAction([]string{"jc", d.entry.Key, "delete"}, []string{d.id}, plan)
+				if err := d.session.Check(a); err != nil {
+					return d, d.writeBlocked(err)
+				}
+				d.deletePlan = &a
+				d.deleteInput = ""
+				d.deleteTyped = false
 				d.confirming = true
 			}
 
@@ -272,6 +316,9 @@ func (d *DetailScreen) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			}
 
 		case msg.String() == "n" && d.entry.Key == "workflow-templates":
+			if d.session == nil || d.session.Role() != "" {
+				return d, d.writeBlocked(fmt.Errorf("tenant writes are not permitted"))
+			}
 			// Authoring starts from a template, which is where the DSL's only
 			// worked examples live. See workflow_authoring.go.
 			if d.data != nil {
@@ -285,6 +332,9 @@ func (d *DetailScreen) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 		case msg.String() == "E":
 			if d.data != nil && hasVerb(d.entry.Schema.Verbs, "update") {
+				if d.session == nil || d.session.Role() != "" {
+					return d, d.writeBlocked(fmt.Errorf("tenant writes are not permitted"))
+				}
 				form := NewFormScreen(d.entry, "edit", d.data)
 				form.SetFetcher(d.fetcher)
 				return d, func() tea.Msg {
@@ -399,15 +449,35 @@ func formatDetailValue(v json.RawMessage) string {
 	return string(v)
 }
 
+func (d *DetailScreen) writeBlocked(err error) tea.Cmd {
+	profile := "no session"
+	if d.session != nil {
+		profile = "profile " + d.session.Profile()
+	}
+	return func() tea.Msg { return tui.FlashMsg{Text: "Write blocked by " + profile + ": " + err.Error()} }
+}
+
 // executeDelete sends the async delete command via the fetcher.
 func (d *DetailScreen) executeDelete() tea.Cmd {
+	if !d.confirming || d.deletePlan == nil || ((d.entry.Key == "users" || d.entry.Key == "devices") && !d.deleteTyped) {
+		return nil
+	}
+	a := *d.deletePlan
+	d.confirming = false
+	d.deletePlan = nil
+	auth, err := d.session.Authorize(a)
+	if err != nil {
+		return d.writeBlocked(err)
+	}
 	d.deleteGen = fetch.NextGeneration()
 	gen := d.deleteGen
+	s := d.session
+	guard := func() error { return auth.Consume(s, a) }
 	switch d.entry.ClientType {
 	case tui.ClientV1:
-		return tea.Batch(d.spinner.Tick, d.fetcher.DeleteV1(d.entry.Key, d.entry.ListEndpoint, d.id, gen))
+		return d.fetcher.DeleteV1(d.entry.Key, d.entry.ListEndpoint, d.id, gen, guard)
 	case tui.ClientV2:
-		return tea.Batch(d.spinner.Tick, d.fetcher.DeleteV2(d.entry.Key, d.entry.ListEndpoint, d.id, gen))
+		return d.fetcher.DeleteV2(d.entry.Key, d.entry.ListEndpoint, d.id, gen, guard)
 	default:
 		return nil
 	}
@@ -656,7 +726,7 @@ func (d *DetailScreen) View() string {
 	sb.WriteString("\n")
 	// The app-level help line is fixed by nav depth, so a screen-specific key
 	// has to advertise itself here or nobody finds it.
-	if d.entry.Key == "workflow-templates" && d.data != nil {
+	if d.entry.Key == "workflow-templates" && d.data != nil && d.session != nil && d.session.Role() == "" {
 		sb.WriteString(style.Subtitle.Render("n  create a workflow from this template"))
 		sb.WriteString("\n")
 	}
@@ -702,7 +772,18 @@ func (d *DetailScreen) View() string {
 
 	if d.activeTab == 0 {
 		if d.ready {
+			d.viewport.Height = d.height - 5
+			if len(d.assocTargets) > 0 {
+				d.viewport.Height -= 2
+			}
+			if d.confirming || d.exporting {
+				d.viewport.Height -= 2
+			}
+			if d.viewport.Height < 1 {
+				d.viewport.Height = 1
+			}
 			sb.WriteString(d.viewport.View())
+			sb.WriteString("\n")
 		} else {
 			sb.WriteString(d.renderFields())
 		}
@@ -715,7 +796,11 @@ func (d *DetailScreen) View() string {
 		if label == "" {
 			label = d.id
 		}
-		sb.WriteString(style.Error.Render(fmt.Sprintf("Delete %q? y to confirm, any key to cancel", label)))
+		prompt := fmt.Sprintf("Delete %q? y: confirm  esc: cancel", label)
+		if (d.entry.Key == "users" || d.entry.Key == "devices") && !d.deleteTyped {
+			prompt = fmt.Sprintf("Delete %q: type name and enter: %s", label, d.deleteInput)
+		}
+		sb.WriteString(style.Error.Render(prompt))
 		sb.WriteString("\n")
 	} else if d.exporting {
 		sb.WriteString(style.Help.Render("Export: [j]son clipboard  [J]son file  [esc] cancel"))
@@ -763,6 +848,9 @@ func (d *DetailScreen) renderAssociations() string {
 
 	d.assocTable.Width = d.width
 	d.assocTable.Height = d.height - 14
+	if d.confirming || d.exporting {
+		d.assocTable.Height -= 2
+	}
 	sb.WriteString(d.assocTable.View())
 	sb.WriteString("\n")
 

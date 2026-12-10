@@ -9,6 +9,7 @@ import (
 	"github.com/TheJumpCloud/jc-cli/internal/schema"
 	"github.com/TheJumpCloud/jc-cli/internal/tui"
 	"github.com/TheJumpCloud/jc-cli/internal/tui/fetch"
+	"github.com/TheJumpCloud/jc-cli/internal/tui/session"
 	"github.com/TheJumpCloud/jc-cli/internal/tui/style"
 	"github.com/charmbracelet/bubbles/spinner"
 	"github.com/charmbracelet/bubbles/textinput"
@@ -26,18 +27,27 @@ type formField struct {
 
 // FormScreen provides a create/edit form for a resource.
 type FormScreen struct {
-	entry      tui.ResourceEntry
-	mode       string // "create" or "edit"
-	editID     string // populated in edit mode
-	fields     []formField
-	focusIdx   int
-	fetcher    *fetch.Fetcher
-	generation int64
-	submitting bool
-	err        string
-	width      int
-	height     int
-	spinner    spinner.Model
+	entry         tui.ResourceEntry
+	mode          string // "create" or "edit"
+	editID        string // populated in edit mode
+	fields        []formField
+	focusIdx      int
+	fetcher       *fetch.Fetcher
+	generation    int64
+	submitting    bool
+	err           string
+	width         int
+	height        int
+	spinner       spinner.Model
+	session       *session.Session
+	plan          *session.Action
+	authorization *session.Authorization
+}
+
+func (f *FormScreen) SetSession(s *session.Session) {
+	f.session = s
+	f.plan = nil
+	f.authorization = nil
 }
 
 // NewFormScreen creates a form screen.
@@ -227,6 +237,25 @@ func (f *FormScreen) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case tea.KeyMsg:
 		if f.submitting {
 			return f, nil
+		}
+		if f.plan != nil {
+			switch msg.String() {
+			case "y":
+				auth, err := f.session.Authorize(*f.plan)
+				if err != nil {
+					f.err = err.Error()
+					f.plan = nil
+					return f, nil
+				}
+				f.authorization = auth
+				return f, f.submit()
+			case "esc":
+				f.plan = nil
+				return f, nil
+			default:
+				f.plan = nil
+				return f, nil
+			}
 		}
 
 		switch msg.String() {
@@ -424,25 +453,59 @@ func (f *FormScreen) submit() tea.Cmd {
 		body = f.entry.MutateBodyFunc(body)
 	}
 
+	verb := "create"
+	if f.mode == "edit" {
+		verb = "update"
+	}
+	payload, err := json.Marshal(body)
+	if err != nil {
+		f.err = err.Error()
+		return nil
+	}
+	target := f.editID
+	if target == "" {
+		target = f.entry.Key
+	}
+	action := session.NewAction([]string{"jc", f.entry.Key, verb}, []string{target}, payload)
+	if err := f.session.Check(action); err != nil {
+		f.err = "Write blocked: " + err.Error()
+		if f.session != nil {
+			f.err = "Profile " + f.session.Profile() + ": " + f.err
+		}
+		f.plan = nil
+		f.authorization = nil
+		return nil
+	}
+	if f.authorization == nil {
+		f.plan = &action
+		return nil
+	}
+	auth := f.authorization
+	f.authorization = nil
+	f.plan = nil
 	f.submitting = true
 	f.err = ""
 	f.generation = fetch.NextGeneration()
 	gen := f.generation
 
+	s := f.session
+	guard := func() error { return auth.Consume(s, action) }
+	var cmd tea.Cmd
 	switch {
 	case f.mode == "create" && f.entry.ClientType == tui.ClientV1:
-		return tea.Batch(f.spinner.Tick, f.fetcher.CreateV1(f.entry.Key, f.entry.ListEndpoint, body, gen))
+		cmd = f.fetcher.CreateV1(f.entry.Key, f.entry.ListEndpoint, body, gen, guard)
 	case f.mode == "create" && f.entry.ClientType == tui.ClientV2:
-		return tea.Batch(f.spinner.Tick, f.fetcher.CreateV2(f.entry.Key, f.entry.ListEndpoint, body, gen))
+		cmd = f.fetcher.CreateV2(f.entry.Key, f.entry.ListEndpoint, body, gen, guard)
 	case f.mode == "edit" && f.entry.ClientType == tui.ClientV1:
-		return tea.Batch(f.spinner.Tick, f.fetcher.UpdateV1(f.entry.Key, f.entry.ListEndpoint, f.editID, body, gen))
+		cmd = f.fetcher.UpdateV1(f.entry.Key, f.entry.ListEndpoint, f.editID, body, gen, guard)
 	case f.mode == "edit" && f.entry.ClientType == tui.ClientV2:
-		return tea.Batch(f.spinner.Tick, f.fetcher.UpdateV2(f.entry.Key, f.entry.ListEndpoint, f.editID, body, gen))
+		cmd = f.fetcher.UpdateV2(f.entry.Key, f.entry.ListEndpoint, f.editID, body, gen, guard)
 	default:
 		f.submitting = false
 		f.err = "unsupported client type"
 		return nil
 	}
+	return cmd
 }
 
 func (f *FormScreen) View() string {
@@ -450,6 +513,12 @@ func (f *FormScreen) View() string {
 
 	sb.WriteString(style.Subtitle.Render(f.Title()))
 	sb.WriteString("\n\n")
+
+	if f.plan != nil {
+		sb.WriteString(style.Help.Render("Plan: " + f.plan.Preview + "\ny: confirm  esc: cancel"))
+		sb.WriteString("\n")
+		return sb.String()
+	}
 
 	if f.submitting {
 		sb.WriteString(f.spinner.View())

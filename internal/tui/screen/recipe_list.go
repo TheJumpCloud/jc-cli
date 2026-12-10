@@ -8,6 +8,7 @@ import (
 
 	"github.com/TheJumpCloud/jc-cli/internal/recipe"
 	"github.com/TheJumpCloud/jc-cli/internal/tui"
+	"github.com/TheJumpCloud/jc-cli/internal/tui/session"
 	"github.com/TheJumpCloud/jc-cli/internal/tui/style"
 	"github.com/charmbracelet/bubbles/textinput"
 	tea "github.com/charmbracelet/bubbletea"
@@ -58,6 +59,9 @@ func NewRecipeListScreen() *RecipeListScreen {
 }
 
 func (s *RecipeListScreen) Title() string { return "Recipes" }
+
+// SetSession implements session.Consumer; local recipe editing remains available.
+func (s *RecipeListScreen) SetSession(*session.Session) {}
 
 // TextInputActive includes both filter mode and the confirm prompt:
 // the app uses this to decide whether to swallow single-key globals

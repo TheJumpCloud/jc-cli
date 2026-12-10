@@ -144,6 +144,7 @@ func TestFormScreen_BoolToggle(t *testing.T) {
 
 func TestFormScreen_BuildBodyCreate(t *testing.T) {
 	f := NewFormScreen(testIPListEntry(), "create", nil)
+	f.SetSession(genericTestSession())
 	f.Update(tea.WindowSizeMsg{Width: 80, Height: 40})
 
 	// Set the name field (first field should be "name" since "id" is skipped).
@@ -154,10 +155,9 @@ func TestFormScreen_BuildBodyCreate(t *testing.T) {
 		// Leave description empty.
 	}
 
-	// Submit — this will set submitting=true and call the fetcher.
-	// Since we have no real fetcher, we just check that submitting was set
-	// and that no validation error occurred.
+	// Plan, then explicitly confirm.
 	f.Update(tea.KeyMsg{Type: tea.KeyCtrlS})
+	f.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("y")})
 
 	if f.err != "" {
 		t.Errorf("unexpected error: %s", f.err)
@@ -170,6 +170,7 @@ func TestFormScreen_BuildBodyCreate(t *testing.T) {
 func TestFormScreen_EditOnlyChanged(t *testing.T) {
 	data := json.RawMessage(`{"id":"abc123","name":"Original","description":"Old desc"}`)
 	f := NewFormScreen(testIPListEntry(), "edit", data)
+	f.SetSession(genericTestSession())
 	f.Update(tea.WindowSizeMsg{Width: 80, Height: 40})
 
 	// Change only the description.
@@ -179,8 +180,9 @@ func TestFormScreen_EditOnlyChanged(t *testing.T) {
 		}
 	}
 
-	// Submit.
+	// Plan and confirm.
 	f.Update(tea.KeyMsg{Type: tea.KeyCtrlS})
+	f.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("y")})
 
 	if f.err != "" {
 		t.Errorf("unexpected error: %s", f.err)
@@ -239,6 +241,7 @@ func TestFormScreen_EditNoChangeSkipsAPI(t *testing.T) {
 
 func TestFormScreen_SubmitSuccess(t *testing.T) {
 	f := NewFormScreen(testIPListEntry(), "create", nil)
+	f.SetSession(genericTestSession())
 	f.Update(tea.WindowSizeMsg{Width: 80, Height: 40})
 
 	// Fill required field.
@@ -248,8 +251,9 @@ func TestFormScreen_SubmitSuccess(t *testing.T) {
 		}
 	}
 
-	// Submit to set generation.
+	// Plan and confirm to set generation.
 	f.Update(tea.KeyMsg{Type: tea.KeyCtrlS})
+	f.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("y")})
 	gen := f.generation
 
 	// Simulate successful mutation result.
@@ -464,6 +468,7 @@ func TestFormScreen_BoolToggleArrowKeys(t *testing.T) {
 
 func TestFormScreen_CreateOmitsUntouchedBools(t *testing.T) {
 	f := NewFormScreen(testUserEntry(), "create", nil)
+	f.SetSession(genericTestSession())
 	f.Update(tea.WindowSizeMsg{Width: 80, Height: 40})
 
 	// Fill required username field.
@@ -483,8 +488,9 @@ func TestFormScreen_CreateOmitsUntouchedBools(t *testing.T) {
 		}
 	}
 
-	// Submit.
+	// Plan and confirm.
 	f.Update(tea.KeyMsg{Type: tea.KeyCtrlS})
+	f.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("y")})
 	if f.err != "" {
 		t.Fatalf("unexpected error: %s", f.err)
 	}
