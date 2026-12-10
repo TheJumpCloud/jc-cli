@@ -34,6 +34,55 @@ func TestPreviewFieldsAndNestedSecrets(t *testing.T) {
 	}
 }
 
+func TestRedactR2AndSchema(t *testing.T) {
+	for _, field := range []string{"passphrase", "passcode", "psk", "pwd", "pin", "otp", "auth", "authorization", "totp_seed", "salt", "hash", "recovery", "wpa", "webhookUrl", "command", "payload"} {
+		plan := `{"` + field + `":"S3CR3T"}`
+		if p := NewAction(nil, nil, []byte(plan)).Preview; strings.Contains(p, "S3CR3T") {
+			t.Errorf("%s leaked: %s", field, p)
+		}
+	}
+	plan := `[{"uri":"./WiFi/Password","value":"S3CR3T-oma"},{"key":"Setting","value":"S3CR3T-schema"},{"uri":"safe","value":"visible"},{"configFieldID":"abc","value":"S3CR3T-cfg"},{"url":"https://u:S3CR3T-url@host/x?token=S3CR3T-query&ok=yes"},{"body":"{\"password\":\"S3CR3T-nested\"}"}]`
+	p := NewAction(nil, nil, []byte(plan), "*.value").Preview
+	if strings.Contains(p, "S3CR3T") {
+		t.Fatal(p)
+	}
+	p = NewAction(nil, nil, []byte(plan), "1.value").Preview
+	if strings.Contains(p, "S3CR3T") || !strings.Contains(p, "visible") || !strings.Contains(p, "Setting") {
+		t.Fatal(p)
+	}
+}
+
+func TestRedactR2AdditionalCases(t *testing.T) {
+	for _, plan := range []string{
+		`{"ssh_public_keys":[{"name":"k","public_key":"ssh-rsa AAAA"}]}`,
+		`{"a":{"b":{"Password":"S3CR3T-nested"}}}`,
+		`{"name":"WifiPassword","value":"S3CR3T-nv"}`,
+		`{"mfa":{"secret":"S3CR3T-mfa"}}`,
+		`{"payload":"PD94bWw..."}`,
+		`{"password":12345}`,
+		`{"args":["--password","S3CR3T-arr"]}`,
+		`{"sudoPassword":"S3CR3T-sudo"}`,
+	} {
+		preview := NewAction(nil, nil, []byte(plan)).Preview
+		for _, secret := range []string{"S3CR3T", "ssh-rsa AAAA", "PD94bWw", "12345"} {
+			if strings.Contains(preview, secret) {
+				t.Fatalf("leaked %q: %s", secret, preview)
+			}
+		}
+	}
+}
+
+func TestSanitizeArgv(t *testing.T) {
+	args := []string{"jc", "--pw", "S3CR3T", "-p", "S3CR3T", "--passwd=S3CR3T", "--bearer", "S3CR3T", "password=S3CR3T", "https://u:S3CR3T@host/?otp=S3CR3T", "safe"}
+	got := strings.Join(SanitizeArgv(args), " ")
+	if strings.Contains(got, "S3CR3T") || !strings.Contains(got, "safe") {
+		t.Fatal(got)
+	}
+	if args[2] != "S3CR3T" {
+		t.Fatal("mutated argv")
+	}
+}
+
 func TestEmptyProfileFailsClosed(t *testing.T) {
 	s := New(Options{OrgID: "org", Lookup: func(string) (string, bool) { return "mutating", true }})
 	err := s.Check(NewAction([]string{"jc", "users", "create"}, []string{"user"}, []byte("plan")))
