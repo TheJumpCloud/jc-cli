@@ -21,13 +21,11 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
-	"reflect"
 	"runtime"
 	"strings"
 	"sync"
 	"testing"
 	"time"
-	"unsafe"
 
 	"github.com/TheJumpCloud/jc-cli/internal/api"
 	"github.com/TheJumpCloud/jc-cli/internal/tui"
@@ -172,38 +170,17 @@ func (a *uxApp) key(names ...string) {
 	}
 }
 
-// uxUnwrap strips the envelopes (routedMsg, groupMsg) tui.App puts on command
-// results. They are unexported and the package offers no way to open them, so
-// the msg field is read through reflect.
 func uxUnwrap(m tea.Msg) tea.Msg {
 	for {
-		v := reflect.ValueOf(m)
-		if v.Kind() != reflect.Struct {
+		inner, _, ok := tui.UnwrapMsg(m)
+		if !ok {
 			return m
 		}
-		if n := v.Type().String(); n != "tui.routedMsg" && n != "tui.groupMsg" {
-			return m
-		}
-		p := reflect.New(v.Type()).Elem()
-		p.Set(v)
-		f := p.FieldByName("msg")
-		m = reflect.NewAt(f.Type(), unsafe.Pointer(f.UnsafeAddr())).Elem().Interface()
+		m = inner
 	}
 }
 
-// uxRelease copies a groupMsg with an empty payload: delivering it counts a
-// dropped member as finished so the group's queued navigation still runs.
-func uxRelease(m tea.Msg) (tea.Msg, bool) {
-	v := reflect.ValueOf(m)
-	if v.Kind() != reflect.Struct || v.Type().String() != "tui.groupMsg" {
-		return nil, false
-	}
-	p := reflect.New(v.Type()).Elem()
-	p.Set(v)
-	f := p.FieldByName("msg")
-	reflect.NewAt(f.Type(), unsafe.Pointer(f.UnsafeAddr())).Elem().Set(reflect.Zero(f.Type()))
-	return p.Interface(), true
-}
+func uxRelease(m tea.Msg) (tea.Msg, bool) { return tui.ReleaseGroupMsg(m) }
 
 // uxBlockedOnTimer reports whether goroutine gid is asleep inside a tea.Tick,
 // tea.Every or cursor-blink closure. App wraps every command, so the closure

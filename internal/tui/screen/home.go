@@ -43,6 +43,7 @@ type HomeScreen struct {
 	inBookmarks bool // true when cursor is in the bookmarks section
 	width       int
 	height      int
+	sized       bool
 	columns     int // responsive column count (1-3)
 	bookmarks   map[string]bool
 }
@@ -202,6 +203,7 @@ func (h *HomeScreen) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case tea.WindowSizeMsg:
 		h.width = msg.Width
 		h.height = msg.Height
+		h.sized = true
 		h.updateColumns()
 		h.clampGridCursor()
 		return h, nil
@@ -559,40 +561,31 @@ func (h *HomeScreen) viewFilterMode() string {
 	}
 
 	var groups []group
-	catMap := make(map[tui.Category]*group)
+	catMap := make(map[tui.Category]int)
 
 	for _, e := range h.filtered {
-		g, ok := catMap[e.Category]
+		i, ok := catMap[e.Category]
 		if !ok {
+			i = len(groups)
 			groups = append(groups, group{category: e.Category})
-			g = &groups[len(groups)-1]
-			catMap[e.Category] = g
+			catMap[e.Category] = i
 		}
-		g.entries = append(g.entries, e)
+		groups[i].entries = append(groups[i].entries, e)
 	}
 
 	globalIdx := 0
-	maxHeight := h.height - 8
-
-	lineCount := 0
+	selLine := 0
 	for _, g := range groups {
-		if lineCount >= maxHeight {
-			break
-		}
-
 		sb.WriteString(style.Category.Render(string(g.category)))
 		sb.WriteString("\n")
-		lineCount++
 
 		for _, e := range g.entries {
-			if lineCount >= maxHeight {
-				break
+			if globalIdx == h.cursor {
+				selLine = strings.Count(sb.String(), "\n")
 			}
-
 			sb.WriteString(h.renderEntryLine(e, globalIdx == h.cursor))
 			sb.WriteString("\n")
 			globalIdx++
-			lineCount++
 		}
 	}
 
@@ -601,7 +594,7 @@ func (h *HomeScreen) viewFilterMode() string {
 		sb.WriteString("\n")
 	}
 
-	return sb.String()
+	return h.fitHeight(sb.String(), selLine)
 }
 
 // viewGridMode renders the multi-column grid layout.
@@ -678,8 +671,14 @@ func (h *HomeScreen) viewGridMode() string {
 func (h *HomeScreen) fitHeight(view string, selLine int) string {
 	lines := strings.Split(strings.TrimRight(view, "\n"), "\n")
 	budget := 0 // unknown: windowLines uses its default
-	if h.height > 0 {
-		budget = h.height - 1 - appChromeReserve // the title, and the app's status bar
+	if h.sized {
+		if h.height <= 0 {
+			return ""
+		}
+		if h.height == 1 {
+			return strings.Join(windowLines(lines[1:], selLine-1, 1), "\n")
+		}
+		budget = h.height - 1 // the title
 	}
 	win := windowLines(lines[1:], selLine-1, budget)
 	return strings.Join(append([]string{lines[0]}, win...), "\n")

@@ -12,13 +12,15 @@ import (
 type FrameScope struct{ epoch, id uint64 }
 
 type routedMsg struct {
-	scope FrameScope
-	msg   tea.Msg
+	scope  FrameScope
+	msg    tea.Msg
+	intent bool
 }
 
 type commandGroup struct {
-	remaining   int
-	transitions []routedMsg
+	remaining    int
+	transitioned bool
+	intent       bool
 }
 type groupMsg struct {
 	group *commandGroup
@@ -35,6 +37,28 @@ func (s FrameScope) Wrap(msg tea.Msg) tea.Msg {
 		return msg
 	}
 	return routedMsg{scope: s, msg: msg}
+}
+
+// UnwrapMsg opens one application routing envelope.
+func UnwrapMsg(msg tea.Msg) (tea.Msg, FrameScope, bool) {
+	switch m := msg.(type) {
+	case routedMsg:
+		return m.msg, m.scope, true
+	case groupMsg:
+		return m.msg, m.scope, true
+	default:
+		return msg, FrameScope{}, false
+	}
+}
+
+// ReleaseGroupMsg returns a group member without its payload.
+func ReleaseGroupMsg(msg tea.Msg) (tea.Msg, bool) {
+	m, ok := msg.(groupMsg)
+	if !ok {
+		return nil, false
+	}
+	m.msg = nil
+	return m, true
 }
 
 // ScopedEngineMsg defers an engine command until its originating frame is active.
@@ -65,20 +89,29 @@ func scopeCmd(scope FrameScope, cmd tea.Cmd) tea.Cmd {
 }
 
 func scopeUpdateCmd(scope FrameScope, cmd tea.Cmd) tea.Cmd {
+	return scopeUpdateIntentCmd(scope, cmd, false)
+}
+
+func scopeUpdateIntentCmd(scope FrameScope, cmd tea.Cmd, intent bool) tea.Cmd {
 	if cmd == nil {
 		return nil
 	}
 	return func() tea.Msg {
 		msg := cmd()
 		if batch, ok := msg.(tea.BatchMsg); ok {
-			g := &commandGroup{remaining: len(batch)}
+			g := &commandGroup{remaining: len(batch), intent: intent}
 			out := make(tea.BatchMsg, len(batch))
 			for i, child := range batch {
 				out[i] = groupCmd(g, scope, child)
 			}
 			return out
 		}
-		return scopeResult(scope, msg)
+		result := scopeResult(scope, msg)
+		if r, ok := result.(routedMsg); ok {
+			r.intent = intent
+			return r
+		}
+		return result
 	}
 }
 

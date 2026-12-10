@@ -83,6 +83,22 @@ func TestWindowLines_UnknownHeightTallListWindows(t *testing.T) {
 	}
 }
 
+func TestRenderWindowedNetHeightAndTinyBudget(t *testing.T) {
+	lines := mkLines(40)
+	lines[20] = "CURSOR"
+	for _, tc := range []struct{ height, chrome, want int }{
+		{12, 2, 10},
+		{3, 2, 1},
+		{4, 2, 2},
+		{0, 2, defaultWindowBudget},
+	} {
+		out := strings.Split(renderWindowed(lines, 20, tc.height, tc.chrome), "\n")
+		if len(out) != tc.want || !strings.Contains(strings.Join(out, "\n"), "CURSOR") {
+			t.Errorf("height %d: got %d lines, want %d and visible cursor", tc.height, len(out), tc.want)
+		}
+	}
+}
+
 func TestWindowLines_LastLineFocus(t *testing.T) {
 	lines := mkLines(40)
 	lines[39] = "CURSOR"
@@ -96,6 +112,17 @@ func TestWindowLines_LastLineFocus(t *testing.T) {
 	}
 	if len(out) > 12 {
 		t.Errorf("budget exceeded: %d", len(out))
+	}
+}
+
+func TestWindowLinesTinyFocus(t *testing.T) {
+	lines := mkLines(40)
+	lines[20] = "CURSOR"
+	for _, budget := range []int{1, 2} {
+		out := windowLines(lines, 20, budget)
+		if len(out) != budget || !strings.Contains(strings.Join(out, "\n"), "CURSOR") {
+			t.Errorf("budget %d: %v", budget, out)
+		}
 	}
 }
 
@@ -129,7 +156,7 @@ func TestPasswordPolicyScreen_ShortTerminalKeepsCursorVisible(t *testing.T) {
 // TestWindowLines_NeverPanics is the review regression (2026-07-17):
 // budget==1/2 sliced out of range and crashed the whole TUI on short
 // terminals. Sweep the full parameter space; the guarantee is simply
-// "no panic, ever", plus budget is respected once floored.
+// "no panic, ever".
 func TestWindowLines_NeverPanics(t *testing.T) {
 	for n := 0; n <= 45; n++ {
 		lines := make([]string, n)
