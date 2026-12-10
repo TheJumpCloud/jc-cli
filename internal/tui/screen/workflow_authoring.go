@@ -19,6 +19,7 @@ import (
 	"github.com/TheJumpCloud/jc-cli/internal/resolve"
 	"github.com/TheJumpCloud/jc-cli/internal/schema"
 	"github.com/TheJumpCloud/jc-cli/internal/tui"
+	"github.com/TheJumpCloud/jc-cli/internal/tui/session"
 	"github.com/TheJumpCloud/jc-cli/internal/tui/style"
 	"github.com/TheJumpCloud/jc-cli/internal/workflow"
 )
@@ -112,10 +113,13 @@ func (r wfPlaceholderRow) Filled() bool { return r.Value != "" }
 // WorkflowAuthoringScreen walks the operator from a template to a created
 // workflow.
 type WorkflowAuthoringScreen struct {
-	stage    wfAuthorStage
-	template workflow.Template
-	spinner  spinner.Model
-	input    textinput.Model
+	session       *session.Session
+	action        session.Action
+	authorization *session.Authorization
+	stage         wfAuthorStage
+	template      workflow.Template
+	spinner       spinner.Model
+	input         textinput.Model
 
 	name     string
 	rows     []wfPlaceholderRow
@@ -323,10 +327,36 @@ func (s *WorkflowAuthoringScreen) validate() {
 	s.result = workflow.ValidateRaw(s.dsl)
 }
 
+func (s *WorkflowAuthoringScreen) SetSession(v *session.Session) {
+	s.session = v
+	s.authorization = nil
+}
+
+func workflowProfile(s *session.Session) string {
+	if s == nil {
+		return "(no session)"
+	}
+	return s.Profile()
+}
+
+func (s *WorkflowAuthoringScreen) workflowAction() (session.Action, error) {
+	body := workflow.CreateBody(workflow.Workflow{Name: s.name, Description: s.template.Description, DSL: s.dsl, Status: workflow.StatusInactive, ExecutionRoleID: s.roleID})
+	plan, err := json.Marshal(body)
+	return session.NewAction([]string{"jc", "workflows", "create"}, []string{s.name}, plan), err
+}
+
 func (s *WorkflowAuthoringScreen) createCmd() tea.Cmd {
-	dsl, name, roleID := s.dsl, s.name, s.roleID
-	description := s.template.Description
+	action, _ := s.workflowAction()
+	authorization, currentSession := s.authorization, s.session
+	s.authorization = nil
 	return func() tea.Msg {
+		if err := authorization.Consume(currentSession, action); err != nil {
+			return wfAuthorCreatedMsg{err: err}
+		}
+		var body map[string]any
+		if err := json.Unmarshal(action.Plan, &body); err != nil {
+			return wfAuthorCreatedMsg{err: err}
+		}
 		client, err := newV2ClientForWorkflowAuthoring()
 		if err != nil {
 			return wfAuthorCreatedMsg{err: err}
@@ -334,12 +364,7 @@ func (s *WorkflowAuthoringScreen) createCmd() tea.Cmd {
 		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 		defer cancel()
 
-		raw, err := client.Create(ctx, workflow.Endpoint, workflow.CreateBody(workflow.Workflow{
-			Name: name, Description: description, DSL: dsl,
-			// New workflows are created inactive, as on the CLI: activating is
-			// a separate, deliberate step.
-			Status: workflow.StatusInactive, ExecutionRoleID: roleID,
-		}))
+		raw, err := client.Create(ctx, workflow.Endpoint, body)
 		if err != nil {
 			return wfAuthorCreatedMsg{err: err}
 		}
@@ -489,18 +514,30 @@ func (s *WorkflowAuthoringScreen) updateKey(m tea.KeyMsg) (tea.Model, tea.Cmd) {
 			if !s.result.OK() {
 				return s, nil
 			}
-			if len(s.result.SideEffects) > 0 {
-				s.stage = wfAuthorStageConfirmRisk
+			action, err := s.workflowAction()
+			if err == nil {
+				err = s.session.Check(action)
+			}
+			if err != nil {
+				s.err = fmt.Sprintf("Profile %q blocked write: %v", workflowProfile(s.session), err)
 				return s, nil
 			}
-			s.stage = wfAuthorStageCreating
-			return s, tea.Batch(s.spinner.Tick, s.createCmd())
+			s.action = action
+			s.stage = wfAuthorStageConfirmRisk
+			return s, nil
 		}
 		return s, nil
 
 	case wfAuthorStageConfirmRisk:
 		switch m.String() {
 		case "y":
+			var err error
+			s.authorization, err = s.session.Authorize(s.action)
+			if err != nil {
+				s.err = fmt.Sprintf("Profile %q blocked write: %v", workflowProfile(s.session), err)
+				s.stage = wfAuthorStageReview
+				return s, nil
+			}
 			s.stage = wfAuthorStageCreating
 			return s, tea.Batch(s.spinner.Tick, s.createCmd())
 		case "n", "esc":
@@ -671,7 +708,10 @@ func (s *WorkflowAuthoringScreen) View() string {
 		return b.String()
 
 	case wfAuthorStageConfirmRisk:
-		fmt.Fprintln(&b, style.Error.Render("This workflow reaches outside JumpCloud"))
+		fmt.Fprintln(&b, style.SectionHeader.Render("Confirm creation of inactive workflow: "+s.name))
+		if len(s.result.SideEffects) > 0 {
+			fmt.Fprintln(&b, style.Error.Render("This workflow reaches outside JumpCloud"))
+		}
 		fmt.Fprintln(&b)
 		for _, se := range s.result.SideEffects {
 			fmt.Fprintf(&b, "  %s — %s\n", se.Task, se.What)
@@ -772,7 +812,7 @@ func (s *WorkflowAuthoringScreen) reviewView() string {
 	}
 
 	footer := "e edit raw DSL · Esc back"
-	if s.result.OK() {
+	if s.result.OK() && s.session != nil && s.session.Role() == "" {
 		footer = "Enter create · " + footer
 	}
 	fmt.Fprintln(&b, "\n"+style.Subtitle.Render(footer))

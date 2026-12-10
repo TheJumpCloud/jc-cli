@@ -13,6 +13,7 @@ import (
 	"github.com/TheJumpCloud/jc-cli/internal/api"
 	"github.com/TheJumpCloud/jc-cli/internal/devsettings"
 	"github.com/TheJumpCloud/jc-cli/internal/tui"
+	"github.com/TheJumpCloud/jc-cli/internal/tui/session"
 	"github.com/TheJumpCloud/jc-cli/internal/tui/style"
 )
 
@@ -66,8 +67,11 @@ type dsSavedMsg struct{ err error }
 
 // DeviceSettingsScreen shows and edits both org device-settings singletons.
 type DeviceSettingsScreen struct {
-	stage   deviceSettingsStage
-	spinner spinner.Model
+	session        *session.Session
+	actions        []session.Action
+	authorizations []*session.Authorization
+	stage          deviceSettingsStage
+	spinner        spinner.Model
 
 	signIn devsettings.SignInSettings
 	rows   []dsRow
@@ -90,6 +94,9 @@ func (s *DeviceSettingsScreen) Title() string { return "Device Settings" }
 
 // HelpKeys puts this screen's editing keys in the status bar.
 func (s *DeviceSettingsScreen) HelpKeys() string {
+	if s.session == nil || s.session.Role() != "" {
+		return "r:reload"
+	}
 	if s.stage == dsStageConfirm {
 		return "y:save  n:back"
 	}
@@ -171,12 +178,49 @@ func (s *DeviceSettingsScreen) changed() []string {
 	return out
 }
 
+func (s *DeviceSettingsScreen) SetSession(v *session.Session) { s.session = v; s.authorizations = nil }
+
+func (s *DeviceSettingsScreen) saveActions() ([]session.Action, error) {
+	plan, err := json.Marshal(struct {
+		Rows   []dsRow
+		SignIn devsettings.SignInSettings
+	}{s.rows, s.signIn})
+	if err != nil {
+		return nil, err
+	}
+	var signIn, sync bool
+	for _, r := range s.rows {
+		if r.Changed() {
+			if r.OSFamily == "" {
+				sync = true
+			} else {
+				signIn = true
+			}
+		}
+	}
+	var actions []session.Action
+	if signIn {
+		actions = append(actions, session.NewAction([]string{"jc", "devices", "settings", "sign-in", "set"}, []string{devsettings.SignInEndpoint}, plan))
+	}
+	if sync {
+		actions = append(actions, session.NewAction([]string{"jc", "devices", "settings", "password-sync", "set"}, []string{devsettings.PasswordSyncEndpoint}, plan))
+	}
+	return actions, nil
+}
+
 // saveCmd writes only the singletons that actually changed.
 func (s *DeviceSettingsScreen) saveCmd() tea.Cmd {
 	rows := append([]dsRow(nil), s.rows...)
 	current := append([]devsettings.SignInSetting(nil), s.signIn.Settings...)
+	actions, _ := s.saveActions()
+	auths, currentSession := s.authorizations, s.session
+	s.authorizations = nil
 
 	return func() tea.Msg {
+		if len(actions) == 0 || len(actions) != len(auths) {
+			return dsSavedMsg{err: fmt.Errorf("missing authorization")}
+		}
+		authIndex := 0
 		client, err := newV2ClientForDeviceSettings()
 		if err != nil {
 			return dsSavedMsg{err: err}
@@ -200,6 +244,10 @@ func (s *DeviceSettingsScreen) saveCmd() tea.Cmd {
 			merged = devsettings.MergeSignInSetting(merged, r.OSFamily, &enabled, nil)
 		}
 		if signInChanged {
+			if err := auths[authIndex].Consume(currentSession, actions[authIndex]); err != nil {
+				return dsSavedMsg{err: err}
+			}
+			authIndex++
 			// The complete array goes back with the changed entries swapped
 			// in, which is correct whether the PUT replaces or merges.
 			if _, err := client.Update(ctx, devsettings.SignInEndpoint,
@@ -212,6 +260,10 @@ func (s *DeviceSettingsScreen) saveCmd() tea.Cmd {
 			if r.OSFamily != "" || !r.Changed() {
 				continue
 			}
+			if err := auths[authIndex].Consume(currentSession, actions[authIndex]); err != nil {
+				return dsSavedMsg{err: err}
+			}
+			authIndex++
 			if _, err := client.Update(ctx, devsettings.PasswordSyncEndpoint,
 				devsettings.PasswordSyncBody(r.Value == "on")); err != nil {
 				return dsSavedMsg{err: fmt.Errorf("saving password sync setting: %w", err)}
@@ -263,6 +315,16 @@ func (s *DeviceSettingsScreen) updateKey(m tea.KeyMsg) (tea.Model, tea.Cmd) {
 	if s.stage == dsStageConfirm {
 		switch m.String() {
 		case "y":
+			s.authorizations = nil
+			for _, action := range s.actions {
+				auth, err := s.session.Authorize(action)
+				if err != nil {
+					s.flash = fmt.Sprintf("Profile %q blocked write: %v", workflowProfile(s.session), err)
+					s.stage = dsStageBrowse
+					return s, nil
+				}
+				s.authorizations = append(s.authorizations, auth)
+			}
 			s.stage = dsStageSaving
 			return s, tea.Batch(s.spinner.Tick, s.saveCmd())
 		case "n", "esc":
@@ -297,6 +359,19 @@ func (s *DeviceSettingsScreen) updateKey(m tea.KeyMsg) (tea.Model, tea.Cmd) {
 			s.flash = "No changes."
 			return s, nil
 		}
+		actions, err := s.saveActions()
+		if err == nil {
+			for _, action := range actions {
+				if err = s.session.Check(action); err != nil {
+					break
+				}
+			}
+		}
+		if err != nil {
+			s.flash = fmt.Sprintf("Profile %q blocked write: %v", workflowProfile(s.session), err)
+			return s, nil
+		}
+		s.actions = actions
 		s.stage = dsStageConfirm
 	}
 	return s, nil
@@ -371,6 +446,10 @@ func (s *DeviceSettingsScreen) View() string {
 		}
 	}
 
-	fmt.Fprintln(&b, "\n"+style.Subtitle.Render("space toggle · Ctrl+S save · r reload · Esc back"))
+	footer := "space toggle · Ctrl+S save · r reload · Esc back"
+	if s.session == nil || s.session.Role() != "" {
+		footer = "r reload · Esc back"
+	}
+	fmt.Fprintln(&b, "\n"+style.Subtitle.Render(footer))
 	return b.String()
 }

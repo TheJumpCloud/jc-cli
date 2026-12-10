@@ -2,6 +2,7 @@ package screen
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"strings"
 	"time"
@@ -14,6 +15,7 @@ import (
 	"github.com/TheJumpCloud/jc-cli/internal/bundle"
 	"github.com/TheJumpCloud/jc-cli/internal/resolve"
 	"github.com/TheJumpCloud/jc-cli/internal/tui"
+	"github.com/TheJumpCloud/jc-cli/internal/tui/session"
 	"github.com/TheJumpCloud/jc-cli/internal/tui/style"
 )
 
@@ -34,8 +36,11 @@ const (
 // y confirm → Execute → result. Reuses the exact orchestration the
 // CLI and MCP run; nothing is re-implemented.
 type BundleApplyScreen struct {
-	bundle *bundle.Bundle
-	stage  bundleApplyStage
+	session       *session.Session
+	action        session.Action
+	authorization *session.Authorization
+	bundle        *bundle.Bundle
+	stage         bundleApplyStage
 
 	groupInput textinput.Model
 	spinner    spinner.Model
@@ -133,9 +138,22 @@ func (s *BundleApplyScreen) planCmd(group string) tea.Cmd {
 	}
 }
 
+func (s *BundleApplyScreen) SetSession(v *session.Session) { s.session = v; s.authorization = nil }
+
+func (s *BundleApplyScreen) planAction() (session.Action, error) {
+	plan, err := json.Marshal(s.plan)
+	return session.NewAction([]string{"jc", "bundle", "apply"}, []string{s.bundle.Name}, plan), err
+}
+
 func (s *BundleApplyScreen) executeCmd() tea.Cmd {
 	p := s.plan
+	action, _ := s.planAction()
+	authorization, currentSession := s.authorization, s.session
+	s.authorization = nil
 	return func() tea.Msg {
+		if err := authorization.Consume(currentSession, action); err != nil {
+			return bundleApplyDoneMsg{err: err}
+		}
 		client, err := newV2ClientForBundles()
 		if err != nil {
 			return bundleApplyDoneMsg{err: fmt.Errorf("building v2 client: %w", err)}
@@ -168,6 +186,16 @@ func (s *BundleApplyScreen) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return s, nil
 		}
 		s.plan = m.plan
+		action, err := s.planAction()
+		if err == nil {
+			err = s.session.Check(action)
+		}
+		if err != nil {
+			s.stage = bundleApplyStageDone
+			s.err = fmt.Sprintf("Profile %q blocked write: %v", workflowProfile(s.session), err)
+			return s, nil
+		}
+		s.action = action
 		s.stage = bundleApplyStagePlan
 		return s, nil
 
@@ -198,6 +226,13 @@ func (s *BundleApplyScreen) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			case "esc":
 				return s, func() tea.Msg { return tui.PopScreenMsg{} }
 			case "y":
+				var err error
+				s.authorization, err = s.session.Authorize(s.action)
+				if err != nil {
+					s.stage = bundleApplyStageDone
+					s.err = fmt.Sprintf("Profile %q blocked write: %v", workflowProfile(s.session), err)
+					return s, nil
+				}
 				s.stage = bundleApplyStageApplying
 				return s, tea.Batch(s.spinner.Tick, s.executeCmd())
 			case "up", "k":

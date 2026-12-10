@@ -80,6 +80,7 @@ func loadDeviceSettings(t *testing.T, url string) *DeviceSettingsScreen {
 	t.Helper()
 	overrideDeviceSettingsClient(t, url)
 	s := NewDeviceSettingsScreen()
+	s.SetSession(workflowTestSession())
 	s.Update(tea.WindowSizeMsg{Width: 120, Height: 50})
 	runCmd(t, s, s.loadCmd())
 	if s.stage != dsStageBrowse || s.err != "" {
@@ -119,7 +120,9 @@ func TestDeviceSettings_SaveKeepsTheOtherOSFamily(t *testing.T) {
 	}
 	s.toggleCurrent()
 
-	runCmd(t, s, s.saveCmd())
+	s.Update(tea.KeyMsg{Type: tea.KeyCtrlS})
+	_, cmd := s.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'y'}})
+	runCmd(t, s, cmd)
 	if len(puts) != 1 {
 		t.Fatalf("expected exactly one PUT (sign-in only), got %d", len(puts))
 	}
@@ -157,7 +160,9 @@ func TestDeviceSettings_OnlyWritesWhatChanged(t *testing.T) {
 
 	s.cursor = len(s.rows) - 1 // the password sync row
 	s.toggleCurrent()
-	runCmd(t, s, s.saveCmd())
+	s.Update(tea.KeyMsg{Type: tea.KeyCtrlS})
+	_, cmd := s.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'y'}})
+	runCmd(t, s, cmd)
 
 	if len(puts) != 1 {
 		t.Fatalf("only password sync changed, so expected 1 PUT, got %d", len(puts))

@@ -10,8 +10,13 @@ import (
 
 	"github.com/TheJumpCloud/jc-cli/internal/schema"
 	"github.com/TheJumpCloud/jc-cli/internal/tui"
+	"github.com/TheJumpCloud/jc-cli/internal/tui/session"
 	"github.com/TheJumpCloud/jc-cli/internal/workflow"
 )
+
+func workflowTestSession() *session.Session {
+	return session.New(session.Options{Profile: "test", Lookup: func(string) (string, bool) { return "mutating", true }})
+}
 
 const authorTemplateDSL = `{
   "schedule": {"on": {"one": {"with": {"source": "jc_events", "type": "association_change",
@@ -188,6 +193,8 @@ func TestWorkflowAuthoring_ReviewBlocksCreateWhenInvalid(t *testing.T) {
 // equivalent of --allow-side-effects.
 func TestWorkflowAuthoring_SideEffectsNeedExtraConfirmation(t *testing.T) {
 	s := authorScreen(t, authorEmailDSL)
+	s.SetSession(workflowTestSession())
+	s.name = "test"
 	s.rows[0].Value, s.rows[0].Display = "ops@example.com", "ops@example.com"
 	if err := s.applyFills(); err != nil {
 		t.Fatalf("applyFills: %v", err)
@@ -344,6 +351,7 @@ func TestList_NKeyOnTemplatesStartsBlankAuthoring(t *testing.T) {
 		Schema:      schema.ResourceSchema{Resource: "workflow-templates", Verbs: []string{"list", "get"}},
 	}
 	l := NewListScreen(entry)
+	l.SetSession(workflowTestSession())
 	l.Update(tea.WindowSizeMsg{Width: 120, Height: 50})
 
 	_, cmd := l.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'n'}})
