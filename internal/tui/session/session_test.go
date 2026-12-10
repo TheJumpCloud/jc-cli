@@ -1,6 +1,31 @@
 package session
 
-import "testing"
+import (
+	"strings"
+	"testing"
+)
+
+func TestNewActionPreviewRedactedAndSnapshot(t *testing.T) {
+	for _, plan := range []string{`{"password":"hunter2","nested":{"apiKey":"hunter2","token":"hunter2"}}`, `--password hunter2`, `"hunter2"`} {
+		b := []byte(plan)
+		a := NewAction([]string{"jc", "users", "create"}, []string{"user"}, b)
+		if strings.Contains(a.Preview, "hunter2") || a.Preview == "" {
+			t.Fatalf("unsafe preview: %q", a.Preview)
+		}
+		b[0] = '!'
+		if string(a.Plan) != plan {
+			t.Fatal("plan was not copied")
+		}
+	}
+}
+
+func TestEmptyProfileFailsClosed(t *testing.T) {
+	s := New(Options{OrgID: "org", Lookup: func(string) (string, bool) { return "mutating", true }})
+	err := s.Check(NewAction([]string{"jc", "users", "create"}, []string{"user"}, []byte("plan")))
+	if err == nil || !strings.Contains(err.Error(), "no profile") {
+		t.Fatalf("unexpected result: %v", err)
+	}
+}
 
 func TestSessionPolicyAndAuthorization(t *testing.T) {
 	lookup := func(p string) (string, bool) {
