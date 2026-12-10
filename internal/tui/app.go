@@ -1,6 +1,7 @@
 package tui
 
 import (
+	"strings"
 	"time"
 
 	"github.com/TheJumpCloud/jc-cli/internal/tui/component"
@@ -15,6 +16,9 @@ type App struct {
 	epoch, nextID uint64
 	pending       map[FrameScope][]tea.Msg
 	statusBar     component.StatusBar
+	header        component.Header
+	orgLookup     bool
+	sized         bool
 	session       *session.Session
 	flashID       uint64
 	width, height int
@@ -64,7 +68,11 @@ func (a *App) sizeCurrent() tea.Cmd {
 	if a.nav.Depth() == 0 {
 		return nil
 	}
-	return a.updateFrame(a.nav.Depth()-1, tea.WindowSizeMsg{Width: a.width, Height: a.height})
+	if !a.sized {
+		return nil
+	}
+	b := BodyBounds(a.width, a.height, a.headerView(), a.footerView())
+	return a.updateFrame(a.nav.Depth()-1, tea.WindowSizeMsg{Width: b.Width, Height: b.Height})
 }
 func (a *App) unmount() {
 	s := a.nav.Current()
@@ -85,10 +93,15 @@ func (a *App) disposeAll() {
 	clear(a.pending)
 }
 func (a *App) Init() tea.Cmd {
+	var init, lookup tea.Cmd
 	if s := a.nav.Current(); s != nil {
-		return scopeCmd(a.currentScope(), s.Init())
+		init = scopeCmd(a.currentScope(), s.Init())
 	}
-	return nil
+	if !a.orgLookup {
+		a.orgLookup = true
+		lookup = lookupOrgName(a.session)
+	}
+	return tea.Batch(init, lookup)
 }
 func (a *App) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	return a, a.update(msg, FrameScope{})
@@ -151,9 +164,15 @@ func (a *App) update(msg tea.Msg, origin FrameScope) tea.Cmd {
 	}
 	switch m := msg.(type) {
 	case tea.WindowSizeMsg:
+		if a.sized && a.width == m.Width && a.height == m.Height {
+			return nil
+		}
+		a.sized = true
 		a.width, a.height = m.Width, m.Height
-		a.statusBar.Width = m.Width
 		return a.sizeCurrent()
+	case orgNameMsg:
+		a.header.OrgName = m.name
+		return nil
 	case tea.KeyMsg:
 		textActive := false
 		if s, ok := a.nav.Current().(TextInputScreen); ok {
@@ -260,24 +279,63 @@ func (a *App) View() string {
 		return ""
 	}
 
-	// Update statusbar.
-	a.statusBar.Breadcrumbs = a.nav.Breadcrumbs()
-	a.statusBar.Help = a.helpText()
+	header, footer := a.headerView(), a.footerView()
+	parts := make([]string, 0, 3)
+	if header != "" {
+		parts = append(parts, header)
+	}
+	if content := strings.TrimRight(screen.View(), "\n"); content != "" {
+		parts = append(parts, content)
+	}
+	if footer != "" {
+		parts = append(parts, footer)
+	}
+	return strings.Join(parts, "\n")
+}
 
-	content := screen.View()
+func (a *App) headerView() string {
+	h := a.header
+	h.Width = a.width
+	h.Breadcrumbs = a.nav.Breadcrumbs()
+	if a.session != nil {
+		h.Profile, h.OrgID, h.Region, h.Role = a.session.Profile(), a.session.OrgID(), a.session.Hosts().Region, a.session.Role()
+	}
+	if a.statusBar.Loading {
+		h.Activity = "Loading..."
+	}
+	return h.View()
+}
 
-	return content + "\n" + a.statusBar.View()
+func (a *App) footerView() string {
+	bar := a.statusBar
+	bar.Width = a.width
+	bar.Breadcrumbs = nil
+	bar.Help = a.helpText()
+	textActive := false
+	if s, ok := a.nav.Current().(TextInputScreen); ok {
+		textActive = s.TextInputActive()
+	}
+	help := GlobalKeyMap.Help.Help()
+	hint := help.Key + ":" + help.Desc
+	if GlobalKeyMap.Help.Enabled() && !textActive {
+		bar.HelpKey = hint
+	} else {
+		bar.Help = strings.ReplaceAll(bar.Help, hint, "")
+	}
+	return bar.View()
 }
 
 func (a *App) helpText() string {
-	base := "esc:back  ?:help"
+	help := GlobalKeyMap.Help.Help()
+	helpHint := help.Key + ":" + help.Desc
+	base := "esc:back  " + helpHint
 	if sk, ok := a.nav.Current().(StandardKeysProvider); ok {
 		if keys := sk.StandardKeys(); keys != "" {
-			base = "esc:back  " + keys + "  ?:help"
+			base = "esc:back  " + keys + "  " + helpHint
 		}
 	}
 	if a.nav.Depth() <= 1 {
-		base = "q:quit  d:dashboard  b:bookmark  /:filter  enter:open  ?:help"
+		base = "q:quit  d:dashboard  b:bookmark  /:filter  enter:open  " + helpHint
 	}
 
 	// A screen's own keys come first: they are the ones the operator cannot

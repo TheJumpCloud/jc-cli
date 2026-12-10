@@ -20,6 +20,13 @@ func TestHeaderOrgLookupDoesNotBlockKeyboard(t *testing.T) {
 		_, _ = w.Write([]byte(`{"results":[{"_id":"id","displayName":"Verified"}]}`))
 	}))
 	defer server.Close()
+	defer func() {
+		select {
+		case <-release:
+		default:
+			close(release)
+		}
+	}()
 	f := fetch.NewFetcher()
 	f.NewV1Client = func() (*api.V1Client, error) {
 		c := api.NewV1ClientWithKey("test")
@@ -32,14 +39,16 @@ func TestHeaderOrgLookupDoesNotBlockKeyboard(t *testing.T) {
 		t.Fatal("lookup not scheduled")
 	}
 	done := make(chan tea.Msg, 1)
-	go func() { done <- cmd() }()
-	// Init can be a batch, so execute its children like Bubble Tea.
-	msg := <-done
-	if batch, ok := msg.(tea.BatchMsg); ok {
-		for _, child := range batch {
-			go func(c tea.Cmd) { done <- c() }(child)
+	go func() {
+		msg := cmd()
+		if batch, ok := msg.(tea.BatchMsg); ok {
+			for _, child := range batch {
+				go func(c tea.Cmd) { done <- c() }(child)
+			}
+		} else {
+			done <- msg
 		}
-	}
+	}()
 	select {
 	case <-started:
 	case <-time.After(time.Second):
@@ -50,4 +59,9 @@ func TestHeaderOrgLookupDoesNotBlockKeyboard(t *testing.T) {
 		t.Fatal("keyboard blocked")
 	}
 	close(release)
+	select {
+	case <-done:
+	case <-time.After(time.Second):
+		t.Fatal("lookup did not finish")
+	}
 }
