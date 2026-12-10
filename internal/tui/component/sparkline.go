@@ -8,16 +8,12 @@ import (
 	"github.com/charmbracelet/lipgloss"
 )
 
-// sparkBlocks are the Unicode block characters used for sparkline bars,
-// ordered from lowest to highest.
-var sparkBlocks = []rune{'▁', '▂', '▃', '▄', '▅', '▆', '▇', '█'}
-
 // Sparkline renders a sparkline chart from a series of data points.
 type Sparkline struct {
 	Title  string
 	Data   []int
 	Labels []string // optional x-axis labels (e.g. day names)
-	Color  lipgloss.Color
+	Color  lipgloss.TerminalColor
 	Width  int
 }
 
@@ -28,7 +24,7 @@ func (s Sparkline) View() string {
 	}
 
 	color := s.Color
-	if color == "" {
+	if color == nil {
 		color = style.ColorSecondary
 	}
 
@@ -56,6 +52,7 @@ func (s Sparkline) View() string {
 		labelWidth = len(s.Labels[0]) + 1
 	}
 
+	sparkBlocks := []rune(style.Glyphs().Spark)
 	sparkStyle := lipgloss.NewStyle().Foreground(color)
 	var spark strings.Builder
 	for _, v := range s.Data {

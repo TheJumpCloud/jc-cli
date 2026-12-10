@@ -7,24 +7,36 @@ import "github.com/charmbracelet/lipgloss"
 
 // Colors used throughout the TUI.
 var (
-	ColorPrimary   = lipgloss.Color("#7C3AED") // Purple
-	ColorSecondary = lipgloss.Color("#06B6D4") // Cyan
-	ColorSuccess   = lipgloss.Color("#22C55E") // Green
-	ColorWarning   = lipgloss.Color("#F59E0B") // Amber
-	ColorError     = lipgloss.Color("#EF4444") // Red
-	ColorMuted     = lipgloss.Color("#6B7280") // Gray
-	ColorBorder    = lipgloss.Color("#374151") // Dark gray
-	ColorHighlight = lipgloss.Color("#A78BFA") // Light purple
-	ColorText      = lipgloss.Color("#F9FAFB") // Near-white
-	ColorDimText   = lipgloss.Color("#9CA3AF") // Light gray
+	ColorPrimary   = lipgloss.AdaptiveColor{Light: "#5B21B6", Dark: "#A78BFA"}
+	ColorSecondary = lipgloss.AdaptiveColor{Light: "#0E7490", Dark: "#22D3EE"}
+	ColorSuccess   = lipgloss.AdaptiveColor{Light: "#15803D", Dark: "#4ADE80"}
+	ColorWarning   = lipgloss.AdaptiveColor{Light: "#92400E", Dark: "#FBBF24"}
+	ColorError     = lipgloss.AdaptiveColor{Light: "#B91C1C", Dark: "#F87171"}
+	ColorMuted     = lipgloss.AdaptiveColor{Light: "#4B5563", Dark: "#9CA3AF"}
+	ColorBorder    = lipgloss.AdaptiveColor{Light: "#6B7280", Dark: "#6B7280"}
+	ColorHighlight = lipgloss.AdaptiveColor{Light: "#6D28D9", Dark: "#C4B5FD"}
+	ColorText      = lipgloss.AdaptiveColor{Light: "#111827", Dark: "#F9FAFB"}
+	ColorDimText   = ColorMuted
+	colorSelection = lipgloss.AdaptiveColor{Light: "#DDD6FE", Dark: "#4C1D95"}
 )
 
-// Styles for various UI elements.
+// Semantic styles; selection callers must render a visible gutter.
 var (
-	Title = lipgloss.NewStyle().
-		Bold(true).
-		Foreground(ColorPrimary).
-		MarginBottom(1)
+	H1         = lipgloss.NewStyle().Bold(true).Foreground(ColorPrimary)
+	H2         = lipgloss.NewStyle().Bold(true).Foreground(ColorPrimary).BorderBottom(true).BorderStyle(lipgloss.NormalBorder()).BorderForeground(ColorBorder)
+	Label      = lipgloss.NewStyle().Foreground(ColorDimText)
+	Value      = lipgloss.NewStyle().Foreground(ColorText)
+	Hint       = lipgloss.NewStyle().Foreground(ColorMuted)
+	BadgeOK    = lipgloss.NewStyle().Foreground(ColorSuccess)
+	BadgeWarn  = lipgloss.NewStyle().Foreground(ColorWarning)
+	BadgeErr   = lipgloss.NewStyle().Foreground(ColorError)
+	BadgeInfo  = lipgloss.NewStyle().Foreground(ColorSecondary)
+	BadgeMuted = Hint
+	Selected   = lipgloss.NewStyle().Bold(true).Foreground(ColorText).Background(colorSelection)
+	Focus      = lipgloss.NewStyle().Bold(true).Foreground(ColorHighlight)
+	Border     = lipgloss.NewStyle().BorderStyle(lipgloss.NormalBorder()).BorderForeground(ColorBorder)
+
+	Title = H1
 
 	Subtitle = lipgloss.NewStyle().
 			Foreground(ColorSecondary).
@@ -37,10 +49,7 @@ var (
 			BorderStyle(lipgloss.NormalBorder()).
 			BorderForeground(ColorBorder)
 
-	SelectedRow = lipgloss.NewStyle().
-			Bold(true).
-			Foreground(ColorText).
-			Background(lipgloss.Color("#4C1D95"))
+	SelectedRow = Selected
 
 	NormalRow = lipgloss.NewStyle().
 			Foreground(ColorText)
@@ -56,7 +65,7 @@ var (
 
 	FilterChip = lipgloss.NewStyle().
 			Foreground(ColorText).
-			Background(lipgloss.Color("#4C1D95")).
+			Background(colorSelection).
 			Padding(0, 1).
 			MarginRight(1)
 
@@ -73,8 +82,7 @@ var (
 			BorderStyle(lipgloss.NormalBorder()).
 			BorderForeground(ColorBorder)
 
-	Help = lipgloss.NewStyle().
-		Foreground(ColorMuted)
+	Help = Hint
 
 	Error = lipgloss.NewStyle().
 		Foreground(ColorError).

@@ -9,7 +9,7 @@ import (
 type StatCard struct {
 	Label    string
 	Value    string
-	Color    lipgloss.Color
+	Color    lipgloss.TerminalColor
 	Width    int
 	Selected bool
 }
@@ -22,7 +22,7 @@ func (s StatCard) View() string {
 	}
 
 	color := s.Color
-	if color == "" {
+	if color == nil {
 		color = style.ColorPrimary
 	}
 
@@ -33,7 +33,14 @@ func (s StatCard) View() string {
 		Bold(true).
 		Foreground(color)
 
-	content := labelStyle.Render(s.Label) + "\n" + valueStyle.Render(s.Value)
+	label := s.Label
+	if s.Selected {
+		label = style.Glyphs().Selected + " " + label
+	}
+	content := labelStyle.Render(label) + "\n" + valueStyle.Render(s.Value)
+	if style.Plain() || style.Glyphs().Filled == "#" {
+		return lipgloss.NewStyle().Width(w).Render(content)
+	}
 
 	borderStyle := lipgloss.RoundedBorder()
 	if s.Selected {

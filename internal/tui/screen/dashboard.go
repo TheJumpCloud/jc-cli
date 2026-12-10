@@ -163,7 +163,7 @@ type DashboardScreen struct {
 // NewDashboardScreen creates a new dashboard screen.
 func NewDashboardScreen() *DashboardScreen {
 	s := spinner.New()
-	s.Spinner = spinner.Dot
+	s.Spinner = style.Glyphs().Spinner
 	s.Style = style.Spinner
 
 	return &DashboardScreen{
@@ -235,7 +235,10 @@ func (d *DashboardScreen) scheduleAutoRefresh() tea.Cmd {
 }
 
 func (d *DashboardScreen) Init() tea.Cmd {
-	cmds := []tea.Cmd{d.spinner.Tick}
+	var cmds []tea.Cmd
+	if !style.Plain() {
+		cmds = append(cmds, d.spinner.Tick)
+	}
 
 	// Fetch resource counts.
 	for _, res := range dashResources {
@@ -473,7 +476,7 @@ func (d *DashboardScreen) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return d, d.Init()
 
 	case spinner.TickMsg:
-		if d.anyLoading() {
+		if d.anyLoading() && !style.Plain() {
 			var cmd tea.Cmd
 			d.spinner, cmd = d.spinner.Update(msg)
 			d.updateViewport()
@@ -574,7 +577,7 @@ func (d *DashboardScreen) scrollIndicator() string {
 
 // cardColor returns a health-coded color for a stat card based on aggregation data.
 // When no data is available, the static fallback color is returned.
-func (d *DashboardScreen) cardColor(key string, fallback lipgloss.Color) lipgloss.Color {
+func (d *DashboardScreen) cardColor(key string, fallback lipgloss.TerminalColor) lipgloss.TerminalColor {
 	switch key {
 	case "users":
 		if d.userAgg != nil && d.userAgg.Total > 0 {
@@ -707,10 +710,10 @@ func (d *DashboardScreen) View() string {
 
 	sb.WriteString("\n")
 	if d.anyLoading() {
-		sb.WriteString(style.Help.Render("Fetching data... " + d.spinner.View()))
+		sb.WriteString(style.Help.Render("Fetching data... " + d.loadingIndicator()))
 	} else {
 		scrollPos := d.scrollIndicator()
-		helpText := "r:refresh  c:config  esc:back  j/k:scroll  tab:focus  ←→:cards  enter:open  " + scrollPos
+		helpText := "r:refresh  c:config  esc:back  j/k:scroll  tab:focus  " + style.Glyphs().LeftRight + ":cards  enter:open  " + scrollPos
 		if d.refreshInterval > 0 {
 			helpText += fmt.Sprintf("  auto:%s", d.refreshInterval)
 		}
@@ -760,7 +763,7 @@ func (d *DashboardScreen) renderStatCards() string {
 	type cardInfo struct {
 		label string
 		key   string
-		color lipgloss.Color
+		color lipgloss.TerminalColor
 	}
 	cards := []cardInfo{
 		{"Users", "users", style.ColorSecondary},
@@ -791,7 +794,7 @@ func (d *DashboardScreen) renderStatCards() string {
 	var currentRow []string
 
 	for i, c := range cards {
-		value := d.spinner.View()
+		value := d.loadingIndicator()
 
 		// Users and devices counts are derived from aggregation data
 		// (no separate API calls needed).
@@ -999,7 +1002,7 @@ func (d *DashboardScreen) renderEventsWidget(widgetWidth int) string {
 	if allLoading && !anyLoaded {
 		sb.WriteString(d.renderLoadingWidget("Events by Service (24h)", widgetWidth))
 	} else {
-		serviceColors := map[string]lipgloss.Color{
+		serviceColors := map[string]lipgloss.TerminalColor{
 			"sso":       style.ColorPrimary,
 			"directory": style.ColorSecondary,
 			"ldap":      style.ColorWarning,
@@ -1011,7 +1014,7 @@ func (d *DashboardScreen) renderEventsWidget(widgetWidth int) string {
 		for _, svc := range eventServices {
 			count := d.eventsByService[svc]
 			color := serviceColors[svc]
-			if color == "" {
+			if color == nil {
 				color = style.ColorMuted
 			}
 			items = append(items, component.BarItem{
@@ -1056,9 +1059,16 @@ func (d *DashboardScreen) renderEventsWidget(widgetWidth int) string {
 	return sb.String()
 }
 
+func (d *DashboardScreen) loadingIndicator() string {
+	if style.Plain() {
+		return "loading..."
+	}
+	return d.spinner.View()
+}
+
 func (d *DashboardScreen) renderLoadingWidget(title string, _ int) string {
 	titleStyle := lipgloss.NewStyle().Bold(true).Foreground(style.ColorSecondary)
-	return titleStyle.Render(title) + "\n" + d.spinner.View() + " loading...\n"
+	return titleStyle.Render(title) + "\n" + d.loadingIndicator() + "\n"
 }
 
 func (d *DashboardScreen) renderErrorWidget(title, errMsg string, _ int) string {
@@ -1177,7 +1187,7 @@ func (d *DashboardScreen) aggregatePolicyStatus(data []json.RawMessage) error {
 func buildOSBarItems(osCounts map[string]int) []component.BarItem {
 	// Canonical order; any remaining appended at end.
 	order := []string{"Mac OS X", "Windows", "Linux", "Ubuntu"}
-	colors := map[string]lipgloss.Color{
+	colors := map[string]lipgloss.TerminalColor{
 		"Mac OS X": style.ColorSecondary,
 		"Windows":  style.ColorPrimary,
 		"Linux":    style.ColorWarning,
@@ -1190,7 +1200,7 @@ func buildOSBarItems(osCounts map[string]int) []component.BarItem {
 	for _, name := range order {
 		if count, ok := osCounts[name]; ok {
 			color := colors[name]
-			if color == "" {
+			if color == nil {
 				color = style.ColorMuted
 			}
 			items = append(items, component.BarItem{Label: name, Value: count, Color: color})
