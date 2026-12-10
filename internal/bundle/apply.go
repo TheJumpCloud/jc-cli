@@ -3,6 +3,8 @@ package bundle
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"strings"
@@ -59,6 +61,61 @@ type ApplyPlan struct {
 	Steps           []ApplyStep
 
 	policies []plannedPolicy
+	// sealed is the Digest taken when BuildApplyPlan finished. Execute
+	// refuses any plan whose current content no longer matches it, and a
+	// hand-built (never sealed) plan, so only a reviewed plan can run.
+	sealed string
+}
+
+// canonicalPlan is exactly what Execute sends: every policy body, the
+// group and its provenance marker, and the binding target. Display-only
+// fields (Steps, DeviceGroupName) are deliberately excluded.
+type canonicalPlan struct {
+	Bundle        string            `json:"bundle"`
+	Version       string            `json:"version"`
+	PolicyGroup   string            `json:"policy_group"`
+	Provenance    string            `json:"provenance"`
+	DeviceGroupID string            `json:"device_group_id,omitempty"`
+	Policies      []canonicalPolicy `json:"policies"`
+}
+
+type canonicalPolicy struct {
+	Name string          `json:"name"`
+	Body json.RawMessage `json:"body"`
+}
+
+// Canonical returns the exact, deterministic payload the plan will send
+// (encoding/json sorts map keys) and its SHA-256 digest. Execute sends
+// these same bytes, so a reviewer who authorizes the digest authorizes
+// precisely what is executed.
+func (p *ApplyPlan) Canonical() ([]byte, string, error) {
+	if p == nil || p.Bundle == nil {
+		return nil, "", fmt.Errorf("bundle apply: empty plan")
+	}
+	c := canonicalPlan{
+		Bundle: p.Bundle.Name, Version: p.Bundle.Version,
+		PolicyGroup: p.PolicyGroupName, Provenance: ProvenanceMarker(p.Bundle),
+		DeviceGroupID: p.DeviceGroupID, Policies: make([]canonicalPolicy, 0, len(p.policies)),
+	}
+	for _, pol := range p.policies {
+		body, err := json.Marshal(pol.body)
+		if err != nil {
+			return nil, "", fmt.Errorf("encoding policy %q: %w", pol.name, err)
+		}
+		c.Policies = append(c.Policies, canonicalPolicy{Name: pol.name, Body: body})
+	}
+	raw, err := json.Marshal(c)
+	if err != nil {
+		return nil, "", err
+	}
+	sum := sha256.Sum256(raw)
+	return raw, hex.EncodeToString(sum[:]), nil
+}
+
+// Digest is the hex SHA-256 of Canonical, or "" if the plan cannot be encoded.
+func (p *ApplyPlan) Digest() string {
+	_, d, _ := p.Canonical()
+	return d
 }
 
 // CreatedResource records one tenant object Execute created.
@@ -235,6 +292,7 @@ func BuildApplyPlan(ctx context.Context, client *api.V2Client, b *Bundle, cat *a
 	if err := p.preflightNameConflicts(ctx, client); err != nil {
 		return nil, err
 	}
+	p.sealed = p.Digest()
 	return p, nil
 }
 
@@ -296,7 +354,25 @@ func listNames(ctx context.Context, client *api.V2Client, endpoint string) (map[
 // and a half-failed rollback is worse than a precise report). The
 // returned ApplyResult always lists what was created, success or not.
 func (p *ApplyPlan) Execute(ctx context.Context, client *api.V2Client) (*ApplyResult, error) {
+	return p.ExecuteReviewed(ctx, client, p.sealed)
+}
+
+// ExecuteReviewed is Execute for a caller that reviewed (or authorized)
+// the plan with the given Digest. It refuses, before any write, when
+// the plan was not built by BuildApplyPlan or its content changed since
+// either the build or the review (TOCTOU), and sends the very bytes it
+// verified rather than re-encoding the bodies afterwards.
+func (p *ApplyPlan) ExecuteReviewed(ctx context.Context, client *api.V2Client, reviewed string) (*ApplyResult, error) {
 	res := &ApplyResult{}
+	raw, d, err := p.Canonical()
+	if err != nil || p.sealed == "" || reviewed == "" || d != p.sealed || d != reviewed {
+		return res, fmt.Errorf("bundle apply refused: plan changed since it was reviewed")
+	}
+	// One snapshot is both verified and sent, so nothing can change in between.
+	var snap canonicalPlan
+	if err := json.Unmarshal(raw, &snap); err != nil {
+		return res, fmt.Errorf("bundle apply refused: %w", err)
+	}
 
 	fail := func(step string, err error) (*ApplyResult, error) {
 		var cleanup []string
@@ -323,33 +399,33 @@ func (p *ApplyPlan) Execute(ctx context.Context, client *api.V2Client) (*ApplyRe
 		return res, fmt.Errorf("%s", msg)
 	}
 
-	for _, pol := range p.policies {
-		raw, err := client.Create(ctx, "/policies", pol.body)
+	for _, pol := range snap.Policies {
+		raw, err := client.Create(ctx, "/policies", pol.Body)
 		if err != nil {
-			return fail(fmt.Sprintf("creating policy %q", pol.name), err)
+			return fail(fmt.Sprintf("creating policy %q", pol.Name), err)
 		}
 		// The POST succeeded, so the policy exists on the tenant whether
 		// or not we can parse its id. Record it first so a subsequent
 		// id-parse failure still reports the created object for cleanup.
 		id, idErr := idFrom(raw)
-		res.Created = append(res.Created, CreatedResource{Kind: "policy", Name: pol.name, ID: id})
+		res.Created = append(res.Created, CreatedResource{Kind: "policy", Name: pol.Name, ID: id})
 		if idErr != nil {
-			return fail(fmt.Sprintf("creating policy %q", pol.name), idErr)
+			return fail(fmt.Sprintf("creating policy %q", pol.Name), idErr)
 		}
 	}
 
-	raw, err := client.Create(ctx, "/policygroups", map[string]any{
-		"name":        p.PolicyGroupName,
-		"description": ProvenanceMarker(p.Bundle),
+	raw, err = client.Create(ctx, "/policygroups", map[string]any{
+		"name":        snap.PolicyGroup,
+		"description": snap.Provenance,
 	})
 	if err != nil {
-		return fail(fmt.Sprintf("creating policy group %q", p.PolicyGroupName), err)
+		return fail(fmt.Sprintf("creating policy group %q", snap.PolicyGroup), err)
 	}
 	gid, gidErr := idFrom(raw)
 	res.PolicyGroupID = gid
-	res.Created = append(res.Created, CreatedResource{Kind: "policy_group", Name: p.PolicyGroupName, ID: gid})
+	res.Created = append(res.Created, CreatedResource{Kind: "policy_group", Name: snap.PolicyGroup, ID: gid})
 	if gidErr != nil {
-		return fail(fmt.Sprintf("creating policy group %q", p.PolicyGroupName), gidErr)
+		return fail(fmt.Sprintf("creating policy group %q", snap.PolicyGroup), gidErr)
 	}
 
 	for _, c := range res.Created {
@@ -364,8 +440,8 @@ func (p *ApplyPlan) Execute(ctx context.Context, client *api.V2Client) (*ApplyRe
 		}
 	}
 
-	if p.DeviceGroupID != "" {
-		_, err := client.Create(ctx, "/systemgroups/"+p.DeviceGroupID+"/associations", map[string]any{
+	if snap.DeviceGroupID != "" {
+		_, err := client.Create(ctx, "/systemgroups/"+snap.DeviceGroupID+"/associations", map[string]any{
 			"op": "add", "type": "policy_group", "id": gid,
 		})
 		if err != nil {

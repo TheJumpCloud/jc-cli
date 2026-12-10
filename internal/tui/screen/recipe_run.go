@@ -68,16 +68,18 @@ type RecipeRunScreen struct {
 	planText string
 
 	// Plumbing for async execution.
-	scope      tui.FrameScope
-	pipeR      *io.PipeReader
-	pipeW      *io.PipeWriter
-	pipeReader *bufio.Reader // created once when the pipe is; prevents buffered-data loss across reads
-	mu         sync.Mutex
-	disposed   atomic.Bool
-	session    *session.Session
-	action     session.Action
-	plans      []recipe.StepPlan
-	started    bool
+	scope       tui.FrameScope
+	pipeR       *io.PipeReader
+	pipeW       *io.PipeWriter
+	pipeReader  *bufio.Reader // created once when the pipe is; prevents buffered-data loss across reads
+	mu          sync.Mutex
+	disposed    atomic.Bool
+	cancel      chan struct{} // closed by Dispose
+	beforeStart func()        // test seam: runs in the step goroutine before the start check
+	session     *session.Session
+	action      session.Action
+	plans       []recipe.StepPlan
+	started     bool
 
 	width  int
 	height int
@@ -99,6 +101,7 @@ func NewRecipeRunScreen(r *recipe.Recipe, params map[string]string, planMode boo
 		params:   params,
 		planMode: planMode,
 		spinner:  sp,
+		cancel:   make(chan struct{}),
 	}
 	s.steps = make([]recipeStepState, len(r.Steps))
 	for i, st := range r.Steps {
@@ -119,15 +122,17 @@ func (s *RecipeRunScreen) Mount(scope tui.FrameScope) { s.scope = scope }
 func (s *RecipeRunScreen) SetSession(sess *session.Session) { s.session = sess }
 
 func (s *RecipeRunScreen) Dispose() {
-	s.disposed.Store(true)
+	s.mu.Lock()
+	if !s.disposed.Swap(true) {
+		close(s.cancel)
+	}
+	s.mu.Unlock()
 	if s.pipeR != nil {
 		_ = s.pipeR.Close()
 	}
 	if s.pipeW != nil {
 		_ = s.pipeW.Close()
 	}
-	s.mu.Lock()
-	s.mu.Unlock()
 }
 
 func (s *RecipeRunScreen) Init() tea.Cmd {
@@ -215,7 +220,9 @@ func (s *RecipeRunScreen) start() tea.Cmd {
 	)
 }
 
-// guardDispatcher prevents subsequent steps from starting after the screen is disposed.
+// guardDispatcher enforces the confirmed plan and session policy per step and
+// stops later steps once the screen is disposed. Dispose never waits for an
+// in-flight step: its result is dropped and the executor sees a cancellation.
 func (s *RecipeRunScreen) guardDispatcher(dispatch recipe.CommandDispatcher) recipe.CommandDispatcher {
 	return func(args []string) (string, error) {
 		// Only a command exactly present in the confirmed plan may run.
@@ -226,28 +233,51 @@ func (s *RecipeRunScreen) guardDispatcher(dispatch recipe.CommandDispatcher) rec
 				break
 			}
 		}
-		if !matched || len(args) < 2 || strings.HasPrefix(args[0], "-") || strings.HasPrefix(args[1], "-") {
+		if !matched {
 			return "", fmt.Errorf("recipe step does not match the confirmed plan")
 		}
-		// Global flags can redirect the CLI to a different identity or endpoint.
-		for _, arg := range args[2:] {
-			if strings.HasPrefix(arg, "-") {
-				return "", fmt.Errorf("recipe step flags are not permitted")
-			}
-		}
-		step := session.NewAction([]string{"jc", args[0], args[1]}, []string{s.recipe.Name}, s.action.Plan)
-		if err := writeGuard(s.session, step); err != nil {
+		if _, err := RecipeStepPolicy(s.session, args); err != nil {
 			return "", fmt.Errorf("recipe step blocked: %w", err)
 		}
-		// Dispose marks cancellation before waiting for any in-flight dispatch.
+		type result struct {
+			out string
+			err error
+		}
+		ch := make(chan result, 1) // buffered: a dropped result must not leak the goroutine
+		// mu only orders "start" against Dispose; it is never held while a step runs.
 		s.mu.Lock()
-		defer s.mu.Unlock()
 		if s.disposed.Load() {
+			s.mu.Unlock()
 			return "", fmt.Errorf("recipe cancelled")
 		}
-		return dispatch(args)
+		go func() {
+			if s.beforeStart != nil {
+				s.beforeStart()
+			}
+			// Re-check: the goroutine may be scheduled after Dispose returned. A step
+			// is "started" only once it passes this check; a Dispose that lands in the
+			// instant between the check and the call cannot recall the call.
+			select {
+			case <-s.cancel:
+				ch <- result{err: fmt.Errorf("recipe cancelled")}
+				return
+			default:
+			}
+			out, err := dispatch(args)
+			ch <- result{out, err}
+		}()
+		s.mu.Unlock()
+		select {
+		case r := <-ch:
+			return r.out, r.err
+		case <-s.cancelled():
+			return "", fmt.Errorf("recipe cancelled")
+		}
 	}
 }
+
+// cancelled is closed by Dispose.
+func (s *RecipeRunScreen) cancelled() <-chan struct{} { return s.cancel }
 
 // readNextLine returns a Cmd that reads one line from the progress pipe.
 // It emits recipeLineMsg on success; on EOF or error, it emits nothing

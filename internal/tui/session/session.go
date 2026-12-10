@@ -60,13 +60,77 @@ type Action struct {
 	Preview string
 }
 
-// NewAction snapshots a plan and derives a conservative preview. Opaque plans
-// are represented by a fingerprint because they cannot be safely redacted.
+// NewAction snapshots the execution payload and derives its redacted preview.
 func NewAction(argv, targets []string, plan []byte) Action {
 	a := Action{Argv: append([]string(nil), argv...), Targets: append([]string(nil), targets...), Plan: append([]byte(nil), plan...)}
 	sum := sha256.Sum256(plan)
-	a.Preview = fmt.Sprintf("Plan contents hidden (SHA-256 %x)", sum)
+	fields := "[opaque plan hidden]"
+	var value any
+	if json.Unmarshal(plan, &value) == nil {
+		if _, ok := value.(map[string]any); ok {
+			if b, err := json.MarshalIndent(redact(value), "", "  "); err == nil {
+				fields = string(b)
+			}
+		}
+	}
+	a.Preview = fmt.Sprintf("Command: %s\nTargets: %s\nFields: %s\nSHA-256: %x", strings.Join(argv, " "), strings.Join(targets, ", "), fields, sum)
 	return a
+}
+
+func redact(value any) any {
+	switch v := value.(type) {
+	case map[string]any:
+		out := make(map[string]any, len(v))
+		sensitiveValue := false
+		for _, field := range []string{"name", "key", "configFieldID"} {
+			if label, ok := v[field].(string); ok && secretKey(label) {
+				sensitiveValue = true
+			}
+		}
+		for k, item := range v {
+			if secretKey(k) || (strings.EqualFold(k, "value") && sensitiveValue) {
+				out[k] = "[redacted]"
+			} else {
+				out[k] = redact(item)
+			}
+		}
+		return out
+	case []any:
+		out := make([]any, len(v))
+		for i, item := range v {
+			switch item.(type) {
+			case map[string]any, []any:
+				out[i] = redact(item)
+			default:
+				// Unlabelled array elements may be credentials or command arguments.
+				out[i] = "[hidden]"
+			}
+		}
+		return out
+	case string:
+		// Embedded profiles cannot be safely inspected using JSON field names.
+		if strings.Contains(v, "<") || strings.Contains(v, "-----BEGIN ") {
+			return "[embedded content hidden]"
+		}
+		var nested any
+		if json.Unmarshal([]byte(v), &nested) == nil {
+			switch nested.(type) {
+			case map[string]any, []any:
+				return redact(nested)
+			}
+		}
+	}
+	return value
+}
+
+func secretKey(key string) bool {
+	lower := strings.ToLower(key)
+	for _, word := range []string{"password", "secret", "token", "apikey", "api_key", "key", "credential", "private", "certificate"} {
+		if strings.Contains(lower, word) {
+			return true
+		}
+	}
+	return false
 }
 
 // Only explicit paths are accepted; new operations require review here.

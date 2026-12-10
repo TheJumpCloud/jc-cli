@@ -19,6 +19,21 @@ func TestNewActionPreviewRedactedAndSnapshot(t *testing.T) {
 	}
 }
 
+func TestPreviewFieldsAndNestedSecrets(t *testing.T) {
+	plan := `{"displayName":"Alice","password":"hunter2","nested":{"API_KEY":"secret-value","privateData":"hidden-value","visible":42},"items":[{"accessToken":"nested-token","label":"safe-label"}]}`
+	a := NewAction([]string{"jc", "users", "create"}, []string{"alice"}, []byte(plan))
+	for _, secret := range []string{"hunter2", "secret-value", "hidden-value", "nested-token"} {
+		if strings.Contains(a.Preview, secret) {
+			t.Fatalf("secret in preview: %s", a.Preview)
+		}
+	}
+	for _, visible := range []string{"jc users create", "alice", "displayName", "Alice", "visible", "42", "safe-label", "SHA-256"} {
+		if !strings.Contains(a.Preview, visible) {
+			t.Fatalf("missing %q in preview: %s", visible, a.Preview)
+		}
+	}
+}
+
 func TestEmptyProfileFailsClosed(t *testing.T) {
 	s := New(Options{OrgID: "org", Lookup: func(string) (string, bool) { return "mutating", true }})
 	err := s.Check(NewAction([]string{"jc", "users", "create"}, []string{"user"}, []byte("plan")))
