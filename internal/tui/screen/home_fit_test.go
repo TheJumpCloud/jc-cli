@@ -98,6 +98,23 @@ func TestHomeZeroHeightIsKnownTiny(t *testing.T) {
 	selectedLine(t, h.View(), h.currentGridEntry().DisplayName)
 }
 
+func TestHomeFilterFocusFits(t *testing.T) {
+	overrideBookmarks(t, nil)
+	for _, height := range []int{1, 2, 5, 12} {
+		h := NewHomeScreen(tui.BuildRegistry())
+		h.Update(tea.WindowSizeMsg{Width: 80, Height: height})
+		h.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("/")})
+		for i := 0; i < 25; i++ {
+			h.Update(tea.KeyMsg{Type: tea.KeyDown})
+		}
+		view := h.View()
+		if got := len(strings.Split(view, "\n")); got > height {
+			t.Errorf("height %d: got %d lines", height, got)
+		}
+		selectedLine(t, view, h.filtered[h.cursor].DisplayName)
+	}
+}
+
 // Moving through every entry keeps the cursor on screen at a small height.
 func TestHomeCursorAlwaysVisible(t *testing.T) {
 	overrideBookmarks(t, nil)

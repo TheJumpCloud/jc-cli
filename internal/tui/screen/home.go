@@ -561,40 +561,31 @@ func (h *HomeScreen) viewFilterMode() string {
 	}
 
 	var groups []group
-	catMap := make(map[tui.Category]*group)
+	catMap := make(map[tui.Category]int)
 
 	for _, e := range h.filtered {
-		g, ok := catMap[e.Category]
+		i, ok := catMap[e.Category]
 		if !ok {
+			i = len(groups)
 			groups = append(groups, group{category: e.Category})
-			g = &groups[len(groups)-1]
-			catMap[e.Category] = g
+			catMap[e.Category] = i
 		}
-		g.entries = append(g.entries, e)
+		groups[i].entries = append(groups[i].entries, e)
 	}
 
 	globalIdx := 0
-	maxHeight := h.height - 8
-
-	lineCount := 0
+	selLine := 0
 	for _, g := range groups {
-		if lineCount >= maxHeight {
-			break
-		}
-
 		sb.WriteString(style.Category.Render(string(g.category)))
 		sb.WriteString("\n")
-		lineCount++
 
 		for _, e := range g.entries {
-			if lineCount >= maxHeight {
-				break
+			if globalIdx == h.cursor {
+				selLine = strings.Count(sb.String(), "\n")
 			}
-
 			sb.WriteString(h.renderEntryLine(e, globalIdx == h.cursor))
 			sb.WriteString("\n")
 			globalIdx++
-			lineCount++
 		}
 	}
 
@@ -603,7 +594,7 @@ func (h *HomeScreen) viewFilterMode() string {
 		sb.WriteString("\n")
 	}
 
-	return sb.String()
+	return h.fitHeight(sb.String(), selLine)
 }
 
 // viewGridMode renders the multi-column grid layout.
