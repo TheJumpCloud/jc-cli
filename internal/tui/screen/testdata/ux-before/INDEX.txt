@@ -1,0 +1,324 @@
+# INDEX of ux-before witnesses (generated; see README.md for the defect catalogue)
+# state                          size    focus   profile    lines/h  widest/w  footer  flags
+home                             80x24   top     ascii       24/24    80/80    1       -
+home                             80x24   bottom  ascii       24/24    80/80    1       -
+home                             100x30  top     ascii       30/30   100/100   1       -
+home                             100x30  bottom  ascii       30/30   100/100   1       -
+home                             200x50  top     ascii       33/50   200/200   1       -
+home                             200x50  bottom  ascii       33/50   200/200   1       -
+home                             100x30  top     truecolor   30/30   100/100   1       -
+home-filter                      80x24   top     ascii       24/24    83/80    1       OVERFLOW-W
+home-filter                      100x30  top     ascii       24/30   103/100   1       OVERFLOW-W
+home-filter                      200x50  top     ascii       24/50   203/200   1       OVERFLOW-W
+submenu                          80x24   top     ascii       10/24    80/80    1       -
+submenu                          80x24   bottom  ascii       10/24    80/80    1       -
+submenu                          100x30  top     ascii       10/30   100/100   1       -
+submenu                          100x30  bottom  ascii       10/30   100/100   1       -
+submenu                          200x50  top     ascii       10/50   200/200   1       -
+submenu                          200x50  bottom  ascii       10/50   200/200   1       -
+table-picker                     80x24   top     ascii       23/24    80/80    1       -
+table-picker                     80x24   bottom  ascii       23/24    80/80    1       -
+table-picker                     100x30  top     ascii       29/30   100/100   1       -
+table-picker                     100x30  bottom  ascii       29/30   100/100   1       -
+table-picker                     200x50  top     ascii       49/50   200/200   1       -
+table-picker                     200x50  bottom  ascii       49/50   200/200   1       -
+insights-form                    80x24   top     ascii       12/24    80/80    1       -
+insights-form                    80x24   bottom  ascii       12/24    80/80    1       -
+insights-form                    100x30  top     ascii       12/30   100/100   1       -
+insights-form                    100x30  bottom  ascii       12/30   100/100   1       -
+insights-form                    200x50  top     ascii       12/50   200/200   1       -
+insights-form                    200x50  bottom  ascii       12/50   200/200   1       -
+dashboard-loading                80x24   top     ascii       26/24    80/80    1       OVERFLOW-H
+dashboard-loading                100x30  top     ascii       32/30   100/100   1       OVERFLOW-H
+dashboard-loading                200x50  top     ascii       52/50   200/200   1       OVERFLOW-H
+dashboard                        80x24   top     ascii       26/24    81/80    1       OVERFLOW-H OVERFLOW-W
+dashboard                        80x24   bottom  ascii       26/24    81/80    1       OVERFLOW-H OVERFLOW-W
+dashboard                        100x30  top     ascii       32/30   100/100   1       OVERFLOW-H
+dashboard                        100x30  bottom  ascii       32/30   100/100   1       OVERFLOW-H
+dashboard                        200x50  top     ascii       52/50   200/200   1       OVERFLOW-H
+dashboard                        200x50  bottom  ascii       52/50   200/200   1       OVERFLOW-H
+dashboard                        100x30  top     truecolor   32/30   100/100   1       OVERFLOW-H
+dashboard-config                 80x24   top     ascii       15/24    80/80    1       -
+dashboard-config                 80x24   bottom  ascii       15/24    80/80    1       -
+dashboard-config                 100x30  top     ascii       15/30   100/100   1       -
+dashboard-config                 100x30  bottom  ascii       15/30   100/100   1       -
+dashboard-config                 200x50  top     ascii       15/50   200/200   1       -
+dashboard-config                 200x50  bottom  ascii       15/50   200/200   1       -
+list-users                       80x24   top     ascii       23/24    80/80    2       FOOTER-WRAP
+list-users                       80x24   bottom  ascii       23/24    80/80    2       FOOTER-WRAP
+list-users                       100x30  top     ascii       29/30   100/100   2       FOOTER-WRAP
+list-users                       100x30  bottom  ascii       29/30   100/100   2       FOOTER-WRAP
+list-users                       200x50  top     ascii       48/50   200/200   1       -
+list-users                       200x50  bottom  ascii       48/50   200/200   1       -
+list-users                       100x30  top     truecolor   29/30   100/100   2       FOOTER-WRAP
+list-users-allfields             80x24   top     ascii       24/24   160/80    2       OVERFLOW-W FOOTER-WRAP
+list-users-allfields             80x24   bottom  ascii       24/24   160/80    2       OVERFLOW-W FOOTER-WRAP
+list-users-allfields             100x30  top     ascii       30/30   160/100   2       OVERFLOW-W FOOTER-WRAP
+list-users-allfields             100x30  bottom  ascii       30/30   160/100   2       OVERFLOW-W FOOTER-WRAP
+list-users-allfields             200x50  top     ascii       48/50   200/200   1       -
+list-users-allfields             200x50  bottom  ascii       48/50   200/200   1       -
+list-users-loading               80x24   top     ascii        6/24    80/80    2       FOOTER-WRAP
+list-users-loading               100x30  top     ascii        6/30   100/100   2       FOOTER-WRAP
+list-users-loading               200x50  top     ascii        5/50   200/200   1       -
+list-users-error                 80x24   top     ascii        6/24    86/80    2       OVERFLOW-W FOOTER-WRAP
+list-users-error                 100x30  top     ascii        6/30   100/100   2       FOOTER-WRAP
+list-users-error                 200x50  top     ascii        5/50   200/200   1       -
+list-users-empty                 80x24   top     ascii        6/24    80/80    2       FOOTER-WRAP
+list-users-empty                 100x30  top     ascii        6/30   100/100   2       FOOTER-WRAP
+list-users-empty                 200x50  top     ascii        5/50   200/200   1       -
+list-users-404                   80x24   top     ascii        6/24    80/80    2       FOOTER-WRAP
+list-users-404                   100x30  top     ascii        6/30   100/100   2       FOOTER-WRAP
+list-users-404                   200x50  top     ascii        5/50   200/200   1       -
+list-users-filter                80x24   top     ascii       26/24    83/80    2       OVERFLOW-H OVERFLOW-W FOOTER-WRAP
+list-users-filter                80x24   bottom  ascii       26/24    83/80    2       OVERFLOW-H OVERFLOW-W FOOTER-WRAP
+list-users-filter                100x30  top     ascii       32/30   103/100   2       OVERFLOW-H OVERFLOW-W FOOTER-WRAP
+list-users-filter                100x30  bottom  ascii       32/30   103/100   2       OVERFLOW-H OVERFLOW-W FOOTER-WRAP
+list-users-filter                200x50  top     ascii       51/50   203/200   1       OVERFLOW-H OVERFLOW-W
+list-users-filter                200x50  bottom  ascii       51/50   203/200   1       OVERFLOW-H OVERFLOW-W
+list-users-export                80x24   top     ascii       24/24    80/80    2       FOOTER-WRAP
+list-users-export                80x24   bottom  ascii       23/24    80/80    2       FOOTER-WRAP
+list-users-export                100x30  top     ascii       30/30   100/100   2       FOOTER-WRAP
+list-users-export                100x30  bottom  ascii       29/30   100/100   2       FOOTER-WRAP
+list-users-export                200x50  top     ascii       49/50   200/200   1       -
+list-users-export                200x50  bottom  ascii       48/50   200/200   1       -
+list-devices                     80x24   top     ascii       23/24    80/80    2       FOOTER-WRAP
+list-devices                     80x24   bottom  ascii       23/24    80/80    2       FOOTER-WRAP
+list-devices                     100x30  top     ascii       28/30   100/100   1       -
+list-devices                     100x30  bottom  ascii       28/30   100/100   1       -
+list-devices                     200x50  top     ascii       30/50   200/200   1       -
+list-devices                     200x50  bottom  ascii       30/50   200/200   1       -
+detail-user                      80x24   top     ascii       26/24    80/80    2       OVERFLOW-H FOOTER-WRAP
+detail-user                      80x24   bottom  ascii       26/24    80/80    2       OVERFLOW-H FOOTER-WRAP
+detail-user                      100x30  top     ascii       32/30   100/100   2       OVERFLOW-H FOOTER-WRAP
+detail-user                      100x30  bottom  ascii       32/30   100/100   2       OVERFLOW-H FOOTER-WRAP
+detail-user                      200x50  top     ascii       51/50   200/200   1       OVERFLOW-H
+detail-user                      200x50  bottom  ascii       51/50   200/200   1       OVERFLOW-H
+detail-user                      100x30  top     truecolor   32/30   100/100   2       OVERFLOW-H FOOTER-WRAP
+detail-user-allfields            80x24   top     ascii       26/24    80/80    2       OVERFLOW-H FOOTER-WRAP
+detail-user-allfields            80x24   bottom  ascii       26/24    80/80    2       OVERFLOW-H FOOTER-WRAP
+detail-user-allfields            100x30  top     ascii       32/30   100/100   2       OVERFLOW-H FOOTER-WRAP
+detail-user-allfields            100x30  bottom  ascii       32/30   100/100   2       OVERFLOW-H FOOTER-WRAP
+detail-user-allfields            200x50  top     ascii       51/50   200/200   1       OVERFLOW-H
+detail-user-allfields            200x50  bottom  ascii       51/50   200/200   1       OVERFLOW-H
+detail-user-assoc                80x24   top     ascii       23/24    84/80    2       OVERFLOW-W FOOTER-WRAP
+detail-user-assoc                80x24   bottom  ascii       23/24    84/80    2       OVERFLOW-W FOOTER-WRAP
+detail-user-assoc                100x30  top     ascii       29/30   100/100   2       FOOTER-WRAP
+detail-user-assoc                100x30  bottom  ascii       29/30   100/100   2       FOOTER-WRAP
+detail-user-assoc                200x50  top     ascii       37/50   200/200   1       -
+detail-user-assoc                200x50  bottom  ascii       37/50   200/200   1       -
+detail-user-assoc-apps           80x24   top     ascii       23/24    84/80    2       OVERFLOW-W FOOTER-WRAP
+detail-user-assoc-apps           80x24   bottom  ascii       23/24    84/80    2       OVERFLOW-W FOOTER-WRAP
+detail-user-assoc-apps           100x30  top     ascii       29/30   100/100   2       FOOTER-WRAP
+detail-user-assoc-apps           100x30  bottom  ascii       29/30   100/100   2       FOOTER-WRAP
+detail-user-assoc-apps           200x50  top     ascii       37/50   200/200   1       -
+detail-user-assoc-apps           200x50  bottom  ascii       37/50   200/200   1       -
+detail-user-long                 80x24   top     ascii       26/24    80/80    2       OVERFLOW-H FOOTER-WRAP
+detail-user-long                 80x24   bottom  ascii       26/24    80/80    2       OVERFLOW-H FOOTER-WRAP
+detail-user-long                 100x30  top     ascii       32/30   100/100   2       OVERFLOW-H FOOTER-WRAP
+detail-user-long                 100x30  bottom  ascii       32/30   100/100   2       OVERFLOW-H FOOTER-WRAP
+detail-user-long                 200x50  top     ascii       51/50   200/200   1       OVERFLOW-H
+detail-user-long                 200x50  bottom  ascii       51/50   200/200   1       OVERFLOW-H
+detail-user-delete               80x24   top     ascii       27/24   128/80    2       OVERFLOW-H OVERFLOW-W FOOTER-WRAP
+detail-user-delete               80x24   bottom  ascii       26/24    80/80    2       OVERFLOW-H FOOTER-WRAP
+detail-user-delete               100x30  top     ascii       33/30   148/100   2       OVERFLOW-H OVERFLOW-W FOOTER-WRAP
+detail-user-delete               100x30  bottom  ascii       32/30   100/100   2       OVERFLOW-H FOOTER-WRAP
+detail-user-delete               200x50  top     ascii       52/50   248/200   1       OVERFLOW-H OVERFLOW-W
+detail-user-delete               200x50  bottom  ascii       51/50   200/200   1       OVERFLOW-H
+detail-user-export               80x24   top     ascii       27/24   131/80    2       OVERFLOW-H OVERFLOW-W FOOTER-WRAP
+detail-user-export               80x24   bottom  ascii       26/24    80/80    2       OVERFLOW-H FOOTER-WRAP
+detail-user-export               100x30  top     ascii       33/30   151/100   2       OVERFLOW-H OVERFLOW-W FOOTER-WRAP
+detail-user-export               100x30  bottom  ascii       32/30   100/100   2       OVERFLOW-H FOOTER-WRAP
+detail-user-export               200x50  top     ascii       52/50   251/200   1       OVERFLOW-H OVERFLOW-W
+detail-user-export               200x50  bottom  ascii       51/50   200/200   1       OVERFLOW-H
+detail-user-loading              80x24   top     ascii        7/24    80/80    2       FOOTER-WRAP
+detail-user-loading              100x30  top     ascii        6/30   100/100   1       -
+detail-user-loading              200x50  top     ascii        6/50   200/200   1       -
+detail-user-error                80x24   top     ascii        7/24    95/80    2       OVERFLOW-W FOOTER-WRAP
+detail-user-error                100x30  top     ascii        6/30   100/100   1       -
+detail-user-error                200x50  top     ascii        6/50   200/200   1       -
+detail-from-list                 80x24   top     ascii       26/24    80/80    2       OVERFLOW-H FOOTER-WRAP
+detail-from-list                 80x24   bottom  ascii       26/24    80/80    2       OVERFLOW-H FOOTER-WRAP
+detail-from-list                 100x30  top     ascii       32/30   100/100   2       OVERFLOW-H FOOTER-WRAP
+detail-from-list                 100x30  bottom  ascii       32/30   100/100   2       OVERFLOW-H FOOTER-WRAP
+detail-from-list                 200x50  top     ascii       51/50   200/200   1       OVERFLOW-H
+detail-from-list                 200x50  bottom  ascii       51/50   200/200   1       OVERFLOW-H
+form-user-create                 80x24   top     ascii       27/24    80/80    1       OVERFLOW-H
+form-user-create                 80x24   bottom  ascii       27/24    80/80    1       OVERFLOW-H
+form-user-create                 100x30  top     ascii       27/30   100/100   1       -
+form-user-create                 100x30  bottom  ascii       27/30   100/100   1       -
+form-user-create                 200x50  top     ascii       27/50   200/200   1       -
+form-user-create                 200x50  bottom  ascii       27/50   200/200   1       -
+form-user-create                 100x30  top     truecolor   27/30   100/100   1       -
+form-user-edit                   80x24   top     ascii       25/24   118/80    1       OVERFLOW-H OVERFLOW-W
+form-user-edit                   80x24   bottom  ascii       25/24   118/80    1       OVERFLOW-H OVERFLOW-W
+form-user-edit                   100x30  top     ascii       25/30   118/100   1       OVERFLOW-W
+form-user-edit                   100x30  bottom  ascii       25/30   118/100   1       OVERFLOW-W
+form-user-edit                   200x50  top     ascii       25/50   200/200   1       -
+form-user-edit                   200x50  bottom  ascii       25/50   200/200   1       -
+help-from-list                   80x24   top     ascii       72/24    80/80    1       OVERFLOW-H
+help-from-list                   80x24   bottom  ascii       72/24    80/80    1       OVERFLOW-H
+help-from-list                   100x30  top     ascii       72/30   100/100   1       OVERFLOW-H
+help-from-list                   100x30  bottom  ascii       72/30   100/100   1       OVERFLOW-H
+help-from-list                   200x50  top     ascii       72/50   200/200   1       OVERFLOW-H
+help-from-list                   200x50  bottom  ascii       72/50   200/200   1       OVERFLOW-H
+help-from-home                   80x24   top     ascii       72/24    80/80    1       OVERFLOW-H
+help-from-home                   80x24   bottom  ascii       72/24    80/80    1       OVERFLOW-H
+help-from-home                   100x30  top     ascii       72/30   100/100   1       OVERFLOW-H
+help-from-home                   100x30  bottom  ascii       72/30   100/100   1       OVERFLOW-H
+help-from-home                   200x50  top     ascii       72/50   200/200   1       OVERFLOW-H
+help-from-home                   200x50  bottom  ascii       72/50   200/200   1       OVERFLOW-H
+event-detail                     80x24   top     ascii       25/24    80/80    1       OVERFLOW-H
+event-detail                     80x24   bottom  ascii       25/24    80/80    1       OVERFLOW-H
+event-detail                     100x30  top     ascii       31/30   100/100   1       OVERFLOW-H
+event-detail                     100x30  bottom  ascii       31/30   100/100   1       OVERFLOW-H
+event-detail                     200x50  top     ascii       51/50   200/200   1       OVERFLOW-H
+event-detail                     200x50  bottom  ascii       51/50   200/200   1       OVERFLOW-H
+directories-list                 80x24   top     ascii       10/24    80/80    1       -
+directories-list                 100x30  top     ascii       10/30   100/100   1       -
+directories-list                 200x50  top     ascii       10/50   200/200   1       -
+mfa-overview                     80x24   top     ascii       31/24   127/80    1       OVERFLOW-H OVERFLOW-W
+mfa-overview                     80x24   bottom  ascii       25/24   127/80    1       OVERFLOW-H OVERFLOW-W
+mfa-overview                     100x30  top     ascii       37/30   127/100   1       OVERFLOW-H OVERFLOW-W
+mfa-overview                     100x30  bottom  ascii       31/30   127/100   1       OVERFLOW-H OVERFLOW-W
+mfa-overview                     200x50  top     ascii       57/50   200/200   1       OVERFLOW-H
+mfa-overview                     200x50  bottom  ascii       57/50   200/200   1       OVERFLOW-H
+password-policy                  80x24   top     ascii       18/24   115/80    2       OVERFLOW-W FOOTER-WRAP
+password-policy                  80x24   bottom  ascii       18/24   115/80    2       OVERFLOW-W FOOTER-WRAP
+password-policy                  100x30  top     ascii       17/30   115/100   1       OVERFLOW-W
+password-policy                  100x30  bottom  ascii       17/30   115/100   1       OVERFLOW-W
+password-policy                  200x50  top     ascii       17/50   200/200   1       -
+password-policy                  200x50  bottom  ascii       17/50   200/200   1       -
+device-settings                  80x24   top     ascii        8/24   136/80    1       OVERFLOW-W
+device-settings                  100x30  top     ascii        8/30   136/100   1       OVERFLOW-W
+device-settings                  200x50  top     ascii        8/50   200/200   1       -
+patch-policies-list              80x24   top     ascii       27/24    80/80    1       OVERFLOW-H
+patch-policies-list              80x24   bottom  ascii       27/24    80/80    1       OVERFLOW-H
+patch-policies-list              100x30  top     ascii       33/30   100/100   1       OVERFLOW-H
+patch-policies-list              100x30  bottom  ascii       33/30   100/100   1       OVERFLOW-H
+patch-policies-list              200x50  top     ascii       40/50   200/200   1       -
+patch-policies-list              200x50  bottom  ascii       40/50   200/200   1       -
+patch-policy-detail              80x24   top     ascii       11/24    80/80    1       -
+patch-policy-detail              80x24   bottom  ascii       11/24    80/80    1       -
+patch-policy-detail              100x30  top     ascii       11/30   100/100   1       -
+patch-policy-detail              100x30  bottom  ascii       11/30   100/100   1       -
+patch-policy-detail              200x50  top     ascii       11/50   200/200   1       -
+patch-policy-detail              200x50  bottom  ascii       11/50   200/200   1       -
+directory-detail                 80x24   top     ascii       16/24    80/80    1       -
+directory-detail                 100x30  top     ascii       16/30   100/100   1       -
+directory-detail                 200x50  top     ascii       16/50   200/200   1       -
+list-users-picker                80x24   top     ascii       23/24    80/80    2       FOOTER-WRAP
+list-users-picker                80x24   bottom  ascii       23/24    80/80    2       FOOTER-WRAP
+list-users-picker                100x30  top     ascii       29/30   100/100   2       FOOTER-WRAP
+list-users-picker                100x30  bottom  ascii       29/30   100/100   2       FOOTER-WRAP
+list-users-picker                200x50  top     ascii       48/50   200/200   1       -
+list-users-picker                200x50  bottom  ascii       48/50   200/200   1       -
+windows-policies-list            80x24   top     ascii       24/24    98/80    1       OVERFLOW-W
+windows-policies-list            80x24   bottom  ascii       24/24    98/80    1       OVERFLOW-W
+windows-policies-list            100x30  top     ascii       30/30   100/100   1       -
+windows-policies-list            100x30  bottom  ascii       30/30   100/100   1       -
+windows-policies-list            200x50  top     ascii       47/50   200/200   1       -
+windows-policies-list            200x50  bottom  ascii       47/50   200/200   1       -
+windows-policies-list            100x30  top     truecolor   30/30   100/100   1       -
+windows-csp-list                 80x24   top     ascii       24/24    89/80    1       OVERFLOW-W
+windows-csp-list                 80x24   bottom  ascii       24/24    89/80    1       OVERFLOW-W
+windows-csp-list                 100x30  top     ascii       30/30   100/100   1       -
+windows-csp-list                 100x30  bottom  ascii       30/30   100/100   1       -
+windows-csp-list                 200x50  top     ascii       50/50   200/200   1       -
+windows-csp-list                 200x50  bottom  ascii       50/50   200/200   1       -
+windows-csp-list-filter          80x24   top     ascii       23/24    89/80    1       OVERFLOW-W
+windows-csp-list-filter          100x30  top     ascii       23/30   100/100   1       -
+windows-csp-list-filter          200x50  top     ascii       23/50   200/200   1       -
+windows-csp-show                 80x24   top     ascii       20/24    80/80    1       -
+windows-csp-show                 100x30  top     ascii       20/30   100/100   1       -
+windows-csp-show                 200x50  top     ascii       19/50   200/200   1       -
+windows-registry-form            80x24   top     ascii       16/24    97/80    1       OVERFLOW-W
+windows-registry-form            80x24   bottom  ascii       16/24    97/80    1       OVERFLOW-W
+windows-registry-form            100x30  top     ascii       16/30   100/100   1       -
+windows-registry-form            100x30  bottom  ascii       16/30   100/100   1       -
+windows-registry-form            200x50  top     ascii       16/50   200/200   1       -
+windows-registry-form            200x50  bottom  ascii       16/50   200/200   1       -
+windows-oma-uri-form             80x24   top     ascii       12/24    82/80    1       OVERFLOW-W
+windows-oma-uri-form             80x24   bottom  ascii       12/24    82/80    1       OVERFLOW-W
+windows-oma-uri-form             100x30  top     ascii       12/30   100/100   1       -
+windows-oma-uri-form             100x30  bottom  ascii       12/30   100/100   1       -
+windows-oma-uri-form             200x50  top     ascii       12/50   200/200   1       -
+windows-oma-uri-form             200x50  bottom  ascii       12/50   200/200   1       -
+apple-payloads-list              80x24   top     ascii       25/24   115/80    1       OVERFLOW-H OVERFLOW-W
+apple-payloads-list              80x24   bottom  ascii       25/24   115/80    1       OVERFLOW-H OVERFLOW-W
+apple-payloads-list              100x30  top     ascii       31/30   115/100   1       OVERFLOW-H OVERFLOW-W
+apple-payloads-list              100x30  bottom  ascii       31/30   115/100   1       OVERFLOW-H OVERFLOW-W
+apple-payloads-list              200x50  top     ascii       51/50   200/200   1       OVERFLOW-H
+apple-payloads-list              200x50  bottom  ascii       51/50   200/200   1       OVERFLOW-H
+apple-payloads-list              100x30  top     truecolor   31/30   115/100   1       OVERFLOW-H OVERFLOW-W
+apple-payloads-list-filter       80x24   top     ascii        8/24   115/80    1       OVERFLOW-W
+apple-payloads-list-filter       100x30  top     ascii        8/30   115/100   1       OVERFLOW-W
+apple-payloads-list-filter       200x50  top     ascii        8/50   200/200   1       -
+apple-payload-show               80x24   top     ascii       24/24    80/80    1       -
+apple-payload-show               80x24   bottom  ascii       24/24    80/80    1       -
+apple-payload-show               100x30  top     ascii       30/30   100/100   1       -
+apple-payload-show               100x30  bottom  ascii       30/30   100/100   1       -
+apple-payload-show               200x50  top     ascii       50/50   200/200   1       -
+apple-payload-show               200x50  bottom  ascii       50/50   200/200   1       -
+apple-payload-form               80x24   top     ascii       46/24    82/80    1       OVERFLOW-H OVERFLOW-W
+apple-payload-form               80x24   bottom  ascii       46/24    82/80    1       OVERFLOW-H OVERFLOW-W
+apple-payload-form               100x30  top     ascii       46/30   100/100   1       OVERFLOW-H
+apple-payload-form               100x30  bottom  ascii       46/30   100/100   1       OVERFLOW-H
+apple-payload-form               200x50  top     ascii       46/50   200/200   1       -
+apple-payload-form               200x50  bottom  ascii       46/50   200/200   1       -
+apple-payload-authoring          80x24   top     ascii       11/24    80/80    1       -
+apple-payload-authoring          100x30  top     ascii       11/30   100/100   1       -
+apple-payload-authoring          200x50  top     ascii       11/50   200/200   1       -
+apple-policies-list              80x24   top     ascii       24/24    90/80    1       OVERFLOW-W
+apple-policies-list              80x24   bottom  ascii       24/24    90/80    1       OVERFLOW-W
+apple-policies-list              100x30  top     ascii       30/30   100/100   1       -
+apple-policies-list              100x30  bottom  ascii       30/30   100/100   1       -
+apple-policies-list              200x50  top     ascii       47/50   200/200   1       -
+apple-policies-list              200x50  bottom  ascii       47/50   200/200   1       -
+bundles-list                     80x24   top     ascii       12/24    80/80    1       -
+bundles-list                     80x24   bottom  ascii       12/24    80/80    1       -
+bundles-list                     100x30  top     ascii       12/30   100/100   1       -
+bundles-list                     100x30  bottom  ascii       12/30   100/100   1       -
+bundles-list                     200x50  top     ascii       12/50   200/200   1       -
+bundles-list                     200x50  bottom  ascii       12/50   200/200   1       -
+bundle-detail                    80x24   top     ascii       22/24    80/80    1       -
+bundle-detail                    80x24   bottom  ascii       22/24    80/80    1       -
+bundle-detail                    100x30  top     ascii       22/30   100/100   1       -
+bundle-detail                    100x30  bottom  ascii       22/30   100/100   1       -
+bundle-detail                    200x50  top     ascii       21/50   200/200   1       -
+bundle-detail                    200x50  bottom  ascii       21/50   200/200   1       -
+bundle-apply-group               80x24   top     ascii        9/24    80/80    1       -
+bundle-apply-group               100x30  top     ascii        9/30   100/100   1       -
+bundle-apply-group               200x50  top     ascii        9/50   200/200   1       -
+bundle-apply-plan-error          80x24   top     ascii        9/24    80/80    1       -
+bundle-apply-plan-error          100x30  top     ascii        9/30   100/100   1       -
+bundle-apply-plan-error          200x50  top     ascii        7/50   200/200   1       -
+bundle-status-error              80x24   top     ascii        8/24    80/80    1       -
+bundle-status-error              100x30  top     ascii        8/30   100/100   1       -
+bundle-status-error              200x50  top     ascii        7/50   200/200   1       -
+recipe-list                      80x24   top     ascii        9/24    80/80    1       -
+recipe-list                      80x24   bottom  ascii        9/24    80/80    1       -
+recipe-list                      100x30  top     ascii        9/30   100/100   1       -
+recipe-list                      100x30  bottom  ascii        9/30   100/100   1       -
+recipe-list                      200x50  top     ascii        9/50   200/200   1       -
+recipe-list                      200x50  bottom  ascii        9/50   200/200   1       -
+recipe-new-editor-handoff        80x24   top     ascii        9/24    80/80    1       -
+recipe-new-editor-handoff        100x30  top     ascii        9/30   100/100   1       -
+recipe-new-editor-handoff        200x50  top     ascii        9/50   200/200   1       -
+recipe-param-form                80x24   top     ascii       22/24   108/80    1       OVERFLOW-W
+recipe-param-form                80x24   bottom  ascii       22/24   108/80    1       OVERFLOW-W
+recipe-param-form                100x30  top     ascii       22/30   108/100   1       OVERFLOW-W
+recipe-param-form                100x30  bottom  ascii       22/30   108/100   1       OVERFLOW-W
+recipe-param-form                200x50  top     ascii       22/50   200/200   1       -
+recipe-param-form                200x50  bottom  ascii       22/50   200/200   1       -
+recipe-run-plan                  80x24   top     ascii       26/24    80/80    1       OVERFLOW-H
+recipe-run-plan                  80x24   bottom  ascii       26/24    80/80    1       OVERFLOW-H
+recipe-run-plan                  100x30  top     ascii       32/30   100/100   1       OVERFLOW-H
+recipe-run-plan                  100x30  bottom  ascii       32/30   100/100   1       OVERFLOW-H
+recipe-run-plan                  200x50  top     ascii       52/50   200/200   1       OVERFLOW-H
+recipe-run-plan                  200x50  bottom  ascii       52/50   200/200   1       OVERFLOW-H
+workflow-authoring-blank         80x24   top     ascii       10/24    80/80    1       -
+workflow-authoring-blank         100x30  top     ascii       10/30   100/100   1       -
+workflow-authoring-blank         200x50  top     ascii       10/50   200/200   1       -
+list-nested-ad-rules             80x24   top     ascii        6/24    80/80    2       FOOTER-WRAP
+list-nested-ad-rules             100x30  top     ascii        6/30   100/100   2       FOOTER-WRAP
+list-nested-ad-rules             200x50  top     ascii        5/50   200/200   1       -
