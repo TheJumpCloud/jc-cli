@@ -808,6 +808,76 @@ func TestDashboardScreen_ConfigKeyOpensConfigScreen(t *testing.T) {
 	}
 }
 
+func TestDashboardAutoRefreshLifecycle(t *testing.T) {
+	d := NewDashboardScreen()
+	d.refreshInterval = time.Nanosecond
+	d.Init()
+	initial := autoRefreshMsg{generation: d.refreshGeneration}
+	d.userAgg = &userAggregation{Total: 42}
+
+	// Manual refresh and repeated scheduling must not add another timer.
+	d.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'r'}})
+	if d.refreshGeneration != initial.generation || d.scheduleAutoRefresh() != nil {
+		t.Fatal("manual refresh scheduled a duplicate timer")
+	}
+	d.userAgg = &userAggregation{Total: 42}
+	d.Cover()
+	if _, cmd := d.Update(initial); cmd != nil || d.userAgg.Total != 42 {
+		t.Fatal("covered timer refreshed dashboard")
+	}
+	cmd := d.Reveal()
+	if cmd == nil || d.userAgg.Total != 42 {
+		t.Fatal("reveal should schedule a timer without fetching")
+	}
+	if d.Reveal() != nil {
+		t.Fatal("repeated reveal scheduled a duplicate timer")
+	}
+	if _, cmd := d.Update(initial); cmd != nil || d.userAgg.Total != 42 {
+		t.Fatal("stale timer refreshed dashboard after reveal")
+	}
+	msg := cmd().(autoRefreshMsg)
+	if _, next := d.Update(msg); next == nil || d.userAgg != nil {
+		t.Fatal("current timer did not refresh and reschedule")
+	}
+	if _, cmd := d.Update(msg); cmd != nil {
+		t.Fatal("duplicate timer message refreshed twice")
+	}
+	d.Dispose()
+	if d.Reveal() != nil {
+		t.Fatal("disposed dashboard scheduled a timer")
+	}
+	if _, cmd := d.Update(autoRefreshMsg{generation: d.refreshGeneration}); cmd != nil {
+		t.Fatal("disposed dashboard refreshed")
+	}
+}
+
+func TestDashboardCoverCancelsTimer(t *testing.T) {
+	d := NewDashboardScreen()
+	d.refreshInterval = time.Hour
+	cmd := d.scheduleAutoRefresh()
+	d.Cover()
+	done := make(chan tea.Msg, 1)
+	go func() { done <- cmd() }()
+	select {
+	case msg := <-done:
+		if msg != nil {
+			t.Fatalf("cancelled timer produced %T", msg)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("covered timer did not stop")
+	}
+}
+
+func TestDashboardAutoRefreshDisabled(t *testing.T) {
+	d := NewDashboardScreen()
+	d.refreshInterval = 0
+	d.Init()
+	d.Cover()
+	if d.Reveal() != nil || d.refreshPending {
+		t.Fatal("disabled auto-refresh scheduled a timer")
+	}
+}
+
 // errTest is a test error.
 var errTest = &testError{}
 

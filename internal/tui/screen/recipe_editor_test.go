@@ -11,6 +11,14 @@ import (
 	tea "github.com/charmbracelet/bubbletea"
 )
 
+func TestRecipeEditorUsesScopedEngine(t *testing.T) {
+	msg := execEditor("test.yaml")()
+	engine, ok := msg.(tui.ScopedEngineMsg)
+	if !ok || engine.Command(tui.FrameScope{}) == nil {
+		t.Fatalf("expected scoped editor engine command, got %T", msg)
+	}
+}
+
 // withTempRecipesDir points recipe.RecipesDir at a per-test tmpdir so
 // edit-flow tests don't touch the operator's real ~/.config/jc/recipes.
 func withTempRecipesDir(t *testing.T) string {

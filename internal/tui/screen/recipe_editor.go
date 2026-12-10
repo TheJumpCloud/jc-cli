@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/TheJumpCloud/jc-cli/internal/recipe"
+	"github.com/TheJumpCloud/jc-cli/internal/tui"
 	tea "github.com/charmbracelet/bubbletea"
 	"go.yaml.in/yaml/v3"
 )
@@ -103,10 +104,14 @@ var execEditor = func(path string) tea.Cmd {
 			return editorFinishedMsg{path: path, err: fmt.Errorf("no editor configured ($VISUAL/$EDITOR empty)")}
 		}
 	}
-	cmd := exec.Command(fields[0], append(fields[1:], path)...)
-	return tea.ExecProcess(cmd, func(err error) tea.Msg {
-		return editorFinishedMsg{path: path, err: err}
-	})
+	return func() tea.Msg {
+		return tui.ScopedEngineMsg{Command: func(scope tui.FrameScope) tea.Cmd {
+			cmd := exec.Command(fields[0], append(fields[1:], path)...)
+			return tea.ExecProcess(cmd, func(err error) tea.Msg {
+				return scope.Wrap(editorFinishedMsg{path: path, err: err})
+			})
+		}}
+	}
 }
 
 // userRecipeFile returns the path on disk of a user recipe with the
