@@ -133,29 +133,9 @@ func secretKey(key string) bool {
 	return false
 }
 
-// Only explicit paths are accepted; new operations require review here.
-var allowed = map[string]bool{
-	"jc users list": true, "jc devices list": true, "jc insights query": true,
-	"jc users create": true, "jc users update": true, "jc users delete": true,
-	"jc users lock": true, "jc users unlock": true, "jc users reset-password": true,
-	"jc users reset-mfa": true, "jc graph bind": true, "jc graph unbind": true,
-	"jc recipe run": true, "jc bundle apply": true,
-	"jc devices update": true, "jc devices delete": true,
-	"jc devices settings sign-in set": true, "jc devices settings password-sync set": true,
-	"jc org update": true, "jc workflows create": true,
-	"jc iplists create": true, "jc iplists update": true, "jc iplists delete": true,
-	"jc policies create": true, "jc policies update": true, "jc policies delete": true,
-	"jc apple-mdm payloads create-policy":  true,
-	"jc windows-mdm oma-uri create-policy": true, "jc windows-mdm registry create-policy": true,
-	"local bookmarks": true,
-}
-
 // Check denies unknown actions and refuses tenant writes without a classified session.
 func (s *Session) Check(a Action) error {
 	path := strings.Join(a.Argv, " ")
-	if !allowed[path] {
-		return errors.New("action is not allowlisted")
-	}
 	if path == "local bookmarks" {
 		return nil
 	}

@@ -308,6 +308,9 @@ func (l *ListScreen) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 					return tui.PushScreenMsg{Screen: NewBlankWorkflowAuthoringScreen()}
 				}
 			}
+			if !registryWriteAvailable(l.session, l.entry, "create") {
+				return l, writeBlockedFlash(l.session, "no authorizable CLI path for create")
+			}
 			if hasVerb(l.entry.Schema.Verbs, "create") {
 				form := NewFormScreen(l.entry, "create", nil)
 				form.SetFetcher(l.fetcher)
@@ -377,7 +380,7 @@ func (l *ListScreen) HelpKeys() string {
 	var keys []string
 	if l.entry.Key == "workflow-templates" {
 		keys = append(keys, "n:new workflow")
-	} else if hasVerb(l.entry.Schema.Verbs, "create") {
+	} else if registryWriteAvailable(l.session, l.entry, "create") {
 		keys = append(keys, "n:new")
 	}
 	return strings.Join(keys, "  ")

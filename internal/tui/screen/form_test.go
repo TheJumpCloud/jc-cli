@@ -197,6 +197,7 @@ func TestFormScreen_EditOnlyChanged(t *testing.T) {
 func TestFormScreen_EditNoChangeSkipsAPI(t *testing.T) {
 	data := json.RawMessage(`{"id":"abc123","name":"Original","description":"Old desc"}`)
 	f := NewFormScreen(testIPListEntry(), "edit", data)
+	f.SetSession(workflowTestSession())
 	f.Update(tea.WindowSizeMsg{Width: 80, Height: 40})
 
 	// Don't change anything. Submit.
