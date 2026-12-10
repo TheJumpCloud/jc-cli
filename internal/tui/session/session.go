@@ -81,16 +81,14 @@ func redact(value any) any {
 	switch v := value.(type) {
 	case map[string]any:
 		out := make(map[string]any, len(v))
-		for k, item := range v {
-			lower := strings.ToLower(k)
-			secret := false
-			for _, word := range []string{"password", "secret", "token", "apikey", "api_key", "key", "credential", "private", "certificate"} {
-				if strings.Contains(lower, word) {
-					secret = true
-					break
-				}
+		sensitiveValue := false
+		for _, field := range []string{"name", "key", "configFieldID"} {
+			if label, ok := v[field].(string); ok && secretKey(label) {
+				sensitiveValue = true
 			}
-			if secret {
+		}
+		for k, item := range v {
+			if secretKey(k) || (strings.EqualFold(k, "value") && sensitiveValue) {
 				out[k] = "[redacted]"
 			} else {
 				out[k] = redact(item)
@@ -110,7 +108,10 @@ func redact(value any) any {
 		}
 		return out
 	case string:
-		// A string may itself be an encoded JSON document with secret fields.
+		// Embedded profiles cannot be safely inspected using JSON field names.
+		if strings.Contains(v, "<") || strings.Contains(v, "-----BEGIN ") {
+			return "[embedded content hidden]"
+		}
 		var nested any
 		if json.Unmarshal([]byte(v), &nested) == nil {
 			switch nested.(type) {
@@ -120,6 +121,16 @@ func redact(value any) any {
 		}
 	}
 	return value
+}
+
+func secretKey(key string) bool {
+	lower := strings.ToLower(key)
+	for _, word := range []string{"password", "secret", "token", "apikey", "api_key", "key", "credential", "private", "certificate"} {
+		if strings.Contains(lower, word) {
+			return true
+		}
+	}
+	return false
 }
 
 // Only explicit paths are accepted; new operations require review here.
