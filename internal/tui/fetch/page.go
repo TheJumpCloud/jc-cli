@@ -61,6 +61,9 @@ func (f *Fetcher) CachedPage(key PageKey, bypass bool) (result PageResult, stale
 	if bypass {
 		return PageResult{}, false, false
 	}
+	if f.identity != (Identity{}) {
+		key.Identity = f.identity
+	}
 	f.Cache.mu.RLock()
 	defer f.Cache.mu.RUnlock()
 	entry, ok := f.Cache.pages[key]
@@ -76,10 +79,19 @@ func (f *Fetcher) LoadPage(parent context.Context, key PageKey, generation int64
 	if timeout <= 0 {
 		timeout = 30 * time.Second
 	}
+	if f.identity != (Identity{}) {
+		key.Identity = f.identity
+	}
 	ctx, cancel := context.WithTimeout(parent, timeout)
-	f.Cache.mu.RLock()
+	f.Cache.mu.Lock()
 	epoch := f.Cache.epoch
-	f.Cache.mu.RUnlock()
+	if f.Cache.latest == nil {
+		f.Cache.latest = make(map[PageKey]int64)
+	}
+	if current, ok := f.Cache.latest[key]; !ok || generation > current {
+		f.Cache.latest[key] = generation
+	}
+	f.Cache.mu.Unlock()
 	return func() (PageResult, error) {
 		defer cancel()
 		result, err := load(ctx)
@@ -91,7 +103,7 @@ func (f *Fetcher) LoadPage(parent context.Context, key PageKey, generation int64
 		}
 		result.FetchedAt, result.Generation = time.Now(), generation
 		f.Cache.mu.Lock()
-		if f.Cache.epoch == epoch {
+		if f.Cache.epoch == epoch && f.Cache.latest[key] == generation {
 			if old, ok := f.Cache.pages[key]; !ok || old.Result.Generation <= generation {
 				f.Cache.pages[key] = PageEntry{Result: copyPage(result), TTL: ttl}
 			}
@@ -99,6 +111,21 @@ func (f *Fetcher) LoadPage(parent context.Context, key PageKey, generation int64
 		f.Cache.mu.Unlock()
 		return copyPage(result), nil
 	}, cancel
+}
+
+// PageRequest returns a cached result immediately when available. On a stale
+// hit it also returns a cancellable refresh; a miss or manual refresh returns
+// only the operation. Run the operation away from the UI loop.
+func (f *Fetcher) PageRequest(parent context.Context, key PageKey, generation int64, ttl, timeout time.Duration, refresh bool, load func(context.Context) (PageResult, error)) (cached *PageResult, run func() (PageResult, error), cancel context.CancelFunc) {
+	if page, stale, ok := f.CachedPage(key, refresh); ok {
+		page.Generation = generation
+		cached = &page
+		if !stale {
+			return cached, nil, nil
+		}
+	}
+	run, cancel = f.LoadPage(parent, key, generation, ttl, timeout, load)
+	return cached, run, cancel
 }
 
 // ErrorKind lets screens distinguish cancellation from transient failures.
@@ -130,7 +157,40 @@ func classifyError(err error) error {
 	case errors.As(err, &ae) && ae.StatusCode == http.StatusTooManyRequests:
 		kind = ErrorRateLimit
 	}
-	return &FetchError{Kind: kind, Err: err}
+	var response *api.PageHTTPError
+	var retry time.Duration
+	if kind == ErrorRateLimit && errors.As(err, &response) {
+		retry = response.RetryAfter
+	}
+	return &FetchError{Kind: kind, Err: err, RetryAfter: retry}
+}
+
+// CollectBounded consumes a pull-based non-pageable source, never requesting
+// another row after limit. At the bound completion and total remain unknown.
+// next returns ok=false only when the source is exhausted.
+func CollectBounded(ctx context.Context, limit int, next func(context.Context) (row json.RawMessage, ok bool, err error), progress func(int)) (PageResult, error) {
+	if limit <= 0 {
+		return PageResult{}, fmt.Errorf("limit must be positive")
+	}
+	var rows []json.RawMessage
+	for len(rows) < limit {
+		if err := ctx.Err(); err != nil {
+			return PageResult{}, err
+		}
+		row, ok, err := next(ctx)
+		if err != nil {
+			return PageResult{}, err
+		}
+		if !ok {
+			n := len(rows)
+			return PageResult{Rows: rows, Total: &n, Complete: true}, nil
+		}
+		rows = append(rows, append(json.RawMessage(nil), row...))
+		if progress != nil {
+			progress(len(rows))
+		}
+	}
+	return PageResult{Rows: rows}, nil
 }
 
 // CompleteResult adapts a non-pageable operation without inventing paging or

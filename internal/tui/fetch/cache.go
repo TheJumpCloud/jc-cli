@@ -24,6 +24,7 @@ type Cache struct {
 	mu      sync.RWMutex
 	entries map[string]*CacheEntry
 	pages   map[PageKey]PageEntry
+	latest  map[PageKey]int64
 	epoch   uint64
 }
 
@@ -89,4 +90,5 @@ func (c *Cache) Clear() {
 	c.epoch++
 	c.entries = make(map[string]*CacheEntry)
 	c.pages = make(map[PageKey]PageEntry)
+	c.latest = nil
 }

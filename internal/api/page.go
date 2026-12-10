@@ -9,6 +9,8 @@ import (
 	"net/http"
 	"net/url"
 	"strconv"
+	"strings"
+	"time"
 )
 
 // Page is one response, not an accumulated result. Total is nil when unknown.
@@ -36,6 +38,33 @@ func pageArray(raw json.RawMessage) ([]json.RawMessage, error) {
 	return rows, nil
 }
 
+// PageHTTPError preserves the API error and the server's retry delay, if supplied.
+type PageHTTPError struct {
+	Err        error
+	RetryAfter time.Duration
+}
+
+func (e *PageHTTPError) Error() string { return e.Err.Error() }
+func (e *PageHTTPError) Unwrap() error { return e.Err }
+
+func retryAfter(value string, now time.Time) time.Duration {
+	value = strings.TrimSpace(value)
+	if seconds, err := strconv.ParseInt(value, 10, 64); err == nil && seconds >= 0 {
+		if seconds > int64((time.Duration(1<<63-1))/time.Second) {
+			return 0
+		}
+		return time.Duration(seconds) * time.Second
+	}
+	if date, err := http.ParseTime(value); err == nil && date.After(now) {
+		return date.Sub(now)
+	}
+	return 0
+}
+
+func responseError(resp *http.Response, endpoint string, body []byte) error {
+	return &PageHTTPError{Err: NewAPIError(resp.StatusCode, endpoint, body), RetryAfter: retryAfter(resp.Header.Get("Retry-After"), time.Now())}
+}
+
 func pageResponse(c *Client, req *http.Request, endpoint string) ([]byte, http.Header, error) {
 	resp, err := c.HTTP.Do(req)
 	if err != nil {
@@ -47,7 +76,7 @@ func pageResponse(c *Client, req *http.Request, endpoint string) ([]byte, http.H
 		return nil, nil, err
 	}
 	if resp.StatusCode != http.StatusOK {
-		return nil, nil, NewAPIError(resp.StatusCode, endpoint, body)
+		return nil, nil, responseError(resp, endpoint, body)
 	}
 	return body, resp.Header, nil
 }
@@ -224,7 +253,7 @@ func (c *V2Client) ListPage(ctx context.Context, endpoint string, opts V2ListOpt
 		next = ""
 	}
 	if next == requestURL {
-		return nil, fmt.Errorf("repeated pagination continuation")
+		return nil, &PageLoopError{Reason: "repeated pagination continuation"}
 	}
 	return &Page{Rows: rows, Next: next, Complete: next == ""}, nil
 }
