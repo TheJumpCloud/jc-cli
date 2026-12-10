@@ -18,6 +18,11 @@ Code references throughout point to specific files in this repository so claims 
 - **MCP server:** stdio = parent-process trust; HTTP/SSE = optional API key, loopback-only by default, opt-in CORS/TLS.
 - **Audit log:** `~/.config/jc/mcp-audit.log`, JSON per line, sensitive params redacted, **no per-operator identity captured**.
 
+`jc tui` is classified destructive because it can perform destructive actions.
+Consequently `jc multi -- ... tui` requires `--allow-destructive` and skips
+read_only profiles, even when only browsing. This classification is not a TUI
+runtime authorization guard.
+
 ## Authentication
 
 jc supports two authentication methods, exposed through `jc auth login`. Both produce a long-lived bearer credential that authorizes against JumpCloud's admin API.

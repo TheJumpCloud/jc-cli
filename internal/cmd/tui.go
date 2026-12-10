@@ -4,7 +4,6 @@ import (
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/spf13/cobra"
 
-	"github.com/TheJumpCloud/jc-cli/internal/recipe"
 	"github.com/TheJumpCloud/jc-cli/internal/tui"
 	"github.com/TheJumpCloud/jc-cli/internal/tui/screen"
 )
@@ -25,6 +24,8 @@ Navigate resources with keyboard shortcuts:
   Esc             Go back
   q               Quit`,
 		RunE: func(cmd *cobra.Command, args []string) error {
+			// Session attachment is installed by the shell in T-2.2.
+			_ = newTUISession()
 			entries := tui.BuildRegistry()
 			home := screen.NewHomeScreen(entries)
 			app := tui.NewApp(home)
@@ -34,7 +35,7 @@ Navigate resources with keyboard shortcuts:
 			// Use newRootCmdForRecipeStep which resets persistent-Set viper keys
 			// between steps so -t in step N doesn't corrupt step N+1's output
 			// format (see comments on resetViperForRecipeStep in recipe.go).
-			screen.RecipeDispatcher = recipe.NewDispatcher(newRootCmdForRecipeStep)
+			screen.RecipeDispatcher = newTUIRecipeDispatcher()
 
 			p := tea.NewProgram(app, tea.WithAltScreen())
 			// Register the program so the recipe-run goroutine can post

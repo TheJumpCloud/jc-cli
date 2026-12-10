@@ -1,0 +1,52 @@
+package session
+
+import "testing"
+
+func TestSessionPolicyAndAuthorization(t *testing.T) {
+	lookup := func(p string) (string, bool) {
+		m := map[string]string{"jc users list": "read-only", "jc users delete": "destructive"}
+		v, ok := m[p]
+		return v, ok
+	}
+	s := New(Options{Profile: "prod", Lookup: lookup, Epoch: 1})
+	ro := New(Options{Profile: "readonly", Role: "read_only", Lookup: lookup, Epoch: 2})
+	read := Action{Argv: []string{"jc", "users", "list"}}
+	write := Action{Argv: []string{"jc", "users", "delete"}, Targets: []string{"id"}, Plan: []byte("plan"), Preview: "delete id"}
+	local := Action{Argv: []string{"local", "bookmarks"}}
+	if s.Check(read) != nil || ro.Check(read) != nil || ro.Check(local) != nil {
+		t.Fatal("safe actions denied")
+	}
+	if ro.Check(write) == nil || (*Session)(nil).Check(write) == nil || s.Check(Action{Argv: []string{"jc", "unknown"}}) == nil {
+		t.Fatal("unsafe action allowed")
+	}
+	missing := New(Options{Profile: "prod"})
+	if missing.Check(write) == nil {
+		t.Fatal("missing class allowed")
+	}
+	token, err := s.Authorize(write)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = token.Consume(s, write); err != nil {
+		t.Fatal(err)
+	}
+	if token.Consume(s, write) == nil {
+		t.Fatal("replay allowed")
+	}
+	token, _ = s.Authorize(write)
+	changed := write
+	changed.Targets = []string{"other"}
+	if token.Consume(s, changed) == nil {
+		t.Fatal("changed target allowed")
+	}
+	token, _ = s.Authorize(write)
+	if token.Consume(New(Options{Profile: "prod", Lookup: lookup, Epoch: 1}), write) == nil {
+		t.Fatal("cross-session allowed")
+	}
+	token, _ = s.Authorize(write)
+	changed = write
+	changed.Plan = []byte("other")
+	if token.Consume(s, changed) == nil {
+		t.Fatal("changed plan allowed")
+	}
+}
