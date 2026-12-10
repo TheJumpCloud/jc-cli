@@ -589,15 +589,45 @@ func MCPBlockedTools() []string {
 	return viper.GetStringSlice("mcp.blocked_tools")
 }
 
-// TUIBookmarks returns the list of bookmarked resource keys for the TUI home screen.
+// TUIBookmarks returns the pinned resource keys for the TUI home screen, in
+// order and deduplicated. It reads tui.pins when present, else the legacy
+// tui.bookmarks list; unreadable pins fall back to the legacy list.
 func TUIBookmarks() []string {
-	return viper.GetStringSlice("tui.bookmarks")
+	pins, err := loadAllPins()
+	if err != nil {
+		return viper.GetStringSlice("tui.bookmarks")
+	}
+	var keys []string
+	for _, p := range pins {
+		if p.Kind == PinResource {
+			keys = append(keys, p.Resource)
+		}
+	}
+	return keys
 }
 
-// SetTUIBookmarks persists the bookmark list to the config file.
+// SetTUIBookmarks persists the resource bookmarks, keeping object and query
+// pins as they are. It migrates legacy bookmarks into tui.pins on first save
+// and leaves tui.bookmarks untouched.
 func SetTUIBookmarks(keys []string) error {
-	viper.Set("tui.bookmarks", keys)
-	return writeConfig()
+	all, err := loadAllPins()
+	if err != nil {
+		return err
+	}
+	var next []Pin
+	seen := map[string]bool{}
+	for _, k := range keys {
+		if k = strings.TrimSpace(k); k != "" && !seen[k] {
+			seen[k] = true
+			next = append(next, ResourcePin(k))
+		}
+	}
+	for _, p := range all {
+		if p.Kind != PinResource {
+			next = append(next, p)
+		}
+	}
+	return writePins(next)
 }
 
 // IsValidConfigKey returns true if key is a known config key.
@@ -621,6 +651,29 @@ func Aliases() map[string]string {
 }
 
 // writeConfig writes the current Viper config to the config file atomically.
+// persistable returns what writeConfig saves: the live settings minus
+// credentials that only came from the environment or --api-key. viper folds
+// those into AllSettings, so every setter would otherwise copy them to disk.
+func persistable() *viper.Viper {
+	settings := viper.AllSettings()
+	onDisk := viper.New()
+	onDisk.SetConfigFile(ConfigPath())
+	_ = onDisk.ReadInConfig() // unreadable file: nothing on disk to keep
+	if onDisk.IsSet("api_key") {
+		settings["api_key"] = onDisk.Get("api_key")
+	} else {
+		delete(settings, "api_key")
+	}
+	if env := os.Getenv("JC_ASK_API_KEY"); env != "" {
+		if ask, ok := settings["ask"].(map[string]any); ok && ask["api_key"] == env {
+			ask["api_key"] = onDisk.GetString("ask.api_key")
+		}
+	}
+	v := viper.New()
+	_ = v.MergeConfigMap(settings)
+	return v
+}
+
 func writeConfig() error {
 	cfgPath := ConfigPath()
 
@@ -633,7 +686,8 @@ func writeConfig() error {
 	// Write to a temp file first, then rename for atomicity.
 	// Use .yaml extension so Viper recognizes the config format.
 	tmp := cfgPath + ".tmp.yaml"
-	if err := viper.WriteConfigAs(tmp); err != nil {
+	if err := persistable().WriteConfigAs(tmp); err != nil {
+		_ = os.Remove(tmp)
 		return fmt.Errorf("failed to write config: %w", err)
 	}
 
