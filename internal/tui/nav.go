@@ -32,54 +32,59 @@ type StandardKeysProvider interface {
 }
 
 // NavStack manages a stack of screens with browser-like navigation.
+type navFrame struct {
+	screen Screen
+	scope  FrameScope
+}
+
 type NavStack struct {
-	screens []Screen
+	frames []navFrame
 }
 
 // Push adds a new screen to the stack.
 func (n *NavStack) Push(s Screen) {
-	n.screens = append(n.screens, s)
+	n.frames = append(n.frames, navFrame{screen: s})
 }
 
 // Pop removes the top screen and returns it. Returns nil if only one screen remains.
 func (n *NavStack) Pop() Screen {
-	if len(n.screens) <= 1 {
+	if len(n.frames) <= 1 {
 		return nil
 	}
-	top := n.screens[len(n.screens)-1]
-	n.screens = n.screens[:len(n.screens)-1]
+	top := n.frames[len(n.frames)-1].screen
+	n.frames = n.frames[:len(n.frames)-1]
 	return top
 }
 
 // Current returns the active screen, or nil if the stack is empty.
 func (n *NavStack) Current() Screen {
-	if len(n.screens) == 0 {
+	if len(n.frames) == 0 {
 		return nil
 	}
-	return n.screens[len(n.screens)-1]
+	return n.frames[len(n.frames)-1].screen
 }
 
 // Replace replaces the current screen with a new one.
 func (n *NavStack) Replace(s Screen) {
-	if len(n.screens) == 0 {
-		n.screens = append(n.screens, s)
+	if len(n.frames) == 0 {
+		n.Push(s)
 		return
 	}
-	n.screens[len(n.screens)-1] = s
+	n.frames[len(n.frames)-1] = navFrame{screen: s}
 }
 
 // Breadcrumbs returns the title trail from the stack.
 func (n *NavStack) Breadcrumbs() []string {
-	titles := make([]string, len(n.screens))
-	for i, s := range n.screens {
-		titles[i] = s.Title()
+	titles := make([]string, len(n.frames))
+	for i, frame := range n.frames {
+		titles[i] = frame.screen.Title()
 	}
 	return titles
 }
 
 // Depth returns the number of screens on the stack.
 func (n *NavStack) Depth() int {
-	return len(n.screens)
+	return len(n.frames)
 }
 
 // TextInputScreen is an optional interface for screens with text input.

@@ -12,7 +12,6 @@ import (
 // App is the top-level Bubbletea model.
 type App struct {
 	nav           NavStack
-	scopes        []FrameScope
 	epoch, nextID uint64
 	pending       map[FrameScope][]tea.Msg
 	statusBar     component.StatusBar
@@ -36,30 +35,29 @@ func (a *App) mount(s Screen) {
 	AttachSession(s, a.session)
 	a.nextID++
 	scope := FrameScope{epoch: a.epoch, id: a.nextID}
-	a.nav.Push(s)
-	a.scopes = append(a.scopes, scope)
+	a.nav.frames = append(a.nav.frames, navFrame{screen: s, scope: scope})
 	if m, ok := s.(frameMounter); ok {
 		m.Mount(scope)
 	}
 }
 func (a *App) currentScope() FrameScope {
-	if len(a.scopes) == 0 {
+	if len(a.nav.frames) == 0 {
 		return FrameScope{}
 	}
-	return a.scopes[len(a.scopes)-1]
+	return a.nav.frames[len(a.nav.frames)-1].scope
 }
 func (a *App) index(scope FrameScope) int {
-	for i, s := range a.scopes {
-		if s == scope {
+	for i, frame := range a.nav.frames {
+		if frame.scope == scope {
 			return i
 		}
 	}
 	return -1
 }
 func (a *App) updateFrame(i int, msg tea.Msg) tea.Cmd {
-	updated, cmd := a.nav.screens[i].Update(msg)
-	a.nav.screens[i] = updated.(Screen)
-	return scopeUpdateCmd(a.scopes[i], cmd)
+	updated, cmd := a.nav.frames[i].screen.Update(msg)
+	a.nav.frames[i].screen = updated.(Screen)
+	return scopeUpdateCmd(a.nav.frames[i].scope, cmd)
 }
 func (a *App) sizeCurrent() tea.Cmd {
 	if a.nav.Depth() == 0 {
@@ -75,16 +73,14 @@ func (a *App) unmount() {
 	}
 	delete(a.pending, scope)
 	a.nav.Pop()
-	a.scopes = a.scopes[:len(a.scopes)-1]
 }
 func (a *App) disposeAll() {
-	for i := len(a.nav.screens) - 1; i >= 0; i-- {
-		if d, ok := a.nav.screens[i].(frameDisposer); ok {
+	for i := len(a.nav.frames) - 1; i >= 0; i-- {
+		if d, ok := a.nav.frames[i].screen.(frameDisposer); ok {
 			d.Dispose()
 		}
 	}
-	a.nav.screens = nil
-	a.scopes = nil
+	a.nav.frames = nil
 	clear(a.pending)
 }
 func (a *App) Init() tea.Cmd {
@@ -108,24 +104,26 @@ func (a *App) update(msg tea.Msg, origin FrameScope) tea.Cmd {
 			}
 			return tea.Batch(cmds...)
 		}
-		var cmds []tea.Cmd
-		switch m.msg.(type) {
-		case PopScreenMsg, PushScreenMsg, ReplaceScreenMsg:
-			g.transitions = append(g.transitions, routedMsg{m.scope, m.msg})
-		default:
-			result := scopeResult(m.scope, m.msg)
-			if routed, ok := result.(routedMsg); ok {
-				cmds = append(cmds, a.update(routed, FrameScope{}))
-			} else if result != nil {
-				cmds = append(cmds, func() tea.Msg { return result })
+		// Sibling completion notifications survive a transition from this group.
+		if a.index(m.scope) < 0 && g.transitioned {
+			switch m.msg.(type) {
+			case FlashMsg, RefreshListMsg:
+				return a.update(m.msg, FrameScope{})
 			}
 		}
-		if g.remaining == 0 {
-			for _, transition := range g.transitions {
-				cmds = append(cmds, a.update(transition, FrameScope{}))
+		before := a.index(m.scope)
+		result := scopeResult(m.scope, m.msg)
+		if routed, ok := result.(routedMsg); ok {
+			cmd := a.update(routed, FrameScope{})
+			if before >= 0 && a.index(m.scope) < 0 {
+				g.transitioned = true
 			}
+			return cmd
 		}
-		return tea.Batch(cmds...)
+		if result != nil {
+			return func() tea.Msg { return result }
+		}
+		return nil
 	}
 	if m, ok := msg.(routedMsg); ok {
 		origin = m.scope
@@ -194,7 +192,7 @@ func (a *App) update(msg tea.Msg, origin FrameScope) tea.Cmd {
 			p := p
 			cmds = append(cmds, func() tea.Msg { return scope.Wrap(p) })
 		}
-		return tea.Batch(cmds...)
+		return tea.Sequence(cmds...)
 	case ReplaceScreenMsg:
 		s := a.nav.Current()
 		old := a.currentScope()
@@ -202,8 +200,7 @@ func (a *App) update(msg tea.Msg, origin FrameScope) tea.Cmd {
 			d.Dispose()
 		}
 		delete(a.pending, old)
-		a.nav.screens = a.nav.screens[:a.nav.Depth()-1]
-		a.scopes = a.scopes[:len(a.scopes)-1]
+		a.nav.frames = a.nav.frames[:a.nav.Depth()-1]
 		a.mount(m.Screen)
 		size := a.sizeCurrent()
 		init := scopeCmd(a.currentScope(), a.nav.Current().Init())
@@ -225,7 +222,7 @@ func (a *App) update(msg tea.Msg, origin FrameScope) tea.Cmd {
 		return nil
 	case RefreshListMsg:
 		var cmds []tea.Cmd
-		for i := range a.nav.screens {
+		for i := range a.nav.frames {
 			cmds = append(cmds, a.updateFrame(i, m))
 		}
 		return tea.Batch(cmds...)

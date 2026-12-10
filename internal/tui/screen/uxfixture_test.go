@@ -39,7 +39,6 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
-	"unsafe"
 
 	"github.com/TheJumpCloud/jc-cli/internal/api"
 	"github.com/TheJumpCloud/jc-cli/internal/apple_mdm"
@@ -642,41 +641,18 @@ func uxTimerFrame(stack string) string {
 	return ""
 }
 
-// uxUnwrap strips the frame-scope envelopes tui.App puts on command results
-// (routedMsg, groupMsg). They are unexported and the package offers no way to
-// open them, so their msg field is read through reflect. A renamed envelope
-// degrades to "unrecognised message", not to a silent skip.
 func uxUnwrap(m tea.Msg) (tea.Msg, bool) {
 	wrapped := false
 	for {
-		v := reflect.ValueOf(m)
-		if v.Kind() != reflect.Struct {
+		inner, _, ok := tui.UnwrapMsg(m)
+		if !ok {
 			return m, wrapped
 		}
-		if n := v.Type().String(); n != "tui.routedMsg" && n != "tui.groupMsg" {
-			return m, wrapped
-		}
-		p := reflect.New(v.Type()).Elem()
-		p.Set(v)
-		f := p.FieldByName("msg")
-		m = reflect.NewAt(f.Type(), unsafe.Pointer(f.UnsafeAddr())).Elem().Interface()
-		wrapped = true
+		m, wrapped = inner, true
 	}
 }
 
-// uxRelease returns a copy of a groupMsg whose payload is empty: delivering it
-// counts the member as finished without handing the screen a timer message.
-func uxRelease(m tea.Msg) (tea.Msg, bool) {
-	v := reflect.ValueOf(m)
-	if v.Kind() != reflect.Struct || v.Type().String() != "tui.groupMsg" {
-		return nil, false
-	}
-	p := reflect.New(v.Type()).Elem()
-	p.Set(v)
-	f := p.FieldByName("msg")
-	reflect.NewAt(f.Type(), unsafe.Pointer(f.UnsafeAddr())).Elem().Set(reflect.Zero(f.Type()))
-	return p.Interface(), true
-}
+func uxRelease(m tea.Msg) (tea.Msg, bool) { return tui.ReleaseGroupMsg(m) }
 
 // uxChildren expands tea.BatchMsg and tea.sequenceMsg (both []tea.Cmd).
 func uxChildren(m tea.Msg) ([]tea.Cmd, bool) {

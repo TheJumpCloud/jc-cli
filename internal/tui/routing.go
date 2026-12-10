@@ -17,8 +17,8 @@ type routedMsg struct {
 }
 
 type commandGroup struct {
-	remaining   int
-	transitions []routedMsg
+	remaining    int
+	transitioned bool
 }
 type groupMsg struct {
 	group *commandGroup
@@ -35,6 +35,28 @@ func (s FrameScope) Wrap(msg tea.Msg) tea.Msg {
 		return msg
 	}
 	return routedMsg{scope: s, msg: msg}
+}
+
+// UnwrapMsg opens one application routing envelope.
+func UnwrapMsg(msg tea.Msg) (tea.Msg, FrameScope, bool) {
+	switch m := msg.(type) {
+	case routedMsg:
+		return m.msg, m.scope, true
+	case groupMsg:
+		return m.msg, m.scope, true
+	default:
+		return msg, FrameScope{}, false
+	}
+}
+
+// ReleaseGroupMsg returns a group member without its payload.
+func ReleaseGroupMsg(msg tea.Msg) (tea.Msg, bool) {
+	m, ok := msg.(groupMsg)
+	if !ok {
+		return nil, false
+	}
+	m.msg = nil
+	return m, true
 }
 
 // ScopedEngineMsg defers an engine command until its originating frame is active.
