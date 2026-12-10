@@ -3,6 +3,12 @@ package component
 import (
 	"encoding/json"
 	"fmt"
+	"hash/fnv"
+	"math"
+	"strconv"
+	"time"
+
+	"github.com/charmbracelet/x/ansi"
 	"sort"
 	"strings"
 
@@ -10,25 +16,62 @@ import (
 	"github.com/charmbracelet/lipgloss"
 )
 
-// Table renders a scrollable, sortable table of JSON data.
-type Table struct {
-	Columns   []string
-	Rows      []json.RawMessage
-	Cursor    int
-	Offset    int // Scroll offset (first visible row index)
-	Width     int
-	Height    int // Available height for rows (excluding header)
-	SortField string
-	SortDesc  bool
+// Alignment controls cell alignment.
+type Alignment uint8
 
-	// Column width cache — avoids recomputing on every render.
-	cachedWidths  []int
-	cacheRowCount int
-	cacheColCount int
-	cacheWidth    int
+const (
+	AlignLeft Alignment = iota
+	AlignRight
+	AlignCenter
+)
+
+// SortType selects the raw value comparator. SortNone disables sorting.
+type SortType uint8
+
+const (
+	SortNone SortType = iota
+	SortText
+	SortNumber
+	SortTime
+	SortBool
+)
+
+// Column describes a JSON field. Renderer receives the raw JSON value.
+type Column struct {
+	Key, Title     string
+	MinWidth, Flex int
+	Align          Alignment
+	Renderer       func(json.RawMessage) string
+	Sort           SortType
 }
 
-// MoveCursor moves the selection cursor by delta, clamping to bounds.
+// Table renders JSON rows. Columns and Rows remain the legacy adapter; Specs
+// takes precedence when set. HorizontalOffset counts non-frozen columns.
+type Table struct {
+	Columns                       []string
+	Specs                         []Column
+	Rows                          []json.RawMessage
+	Cursor, Offset, Width, Height int
+	SortField                     string
+	SortDesc                      bool
+	HorizontalOffset              int
+	Marks                         map[int]bool
+	// Revision should change when a renderer's external state changes.
+	Revision     uint64
+	cachedWidths []int
+	cacheKey     uint64
+}
+
+func (t *Table) columns() []Column {
+	if len(t.Specs) > 0 {
+		return t.Specs
+	}
+	cols := make([]Column, len(t.Columns))
+	for i, k := range t.Columns {
+		cols[i] = Column{Key: k, Title: k}
+	}
+	return cols
+}
 func (t *Table) MoveCursor(delta int) {
 	t.Cursor += delta
 	if t.Cursor < 0 {
@@ -40,8 +83,18 @@ func (t *Table) MoveCursor(delta int) {
 	if t.Cursor < 0 {
 		t.Cursor = 0
 	}
-
-	// Scroll to keep cursor visible.
+	t.keepVisible()
+}
+func (t *Table) keepVisible() {
+	if t.Cursor >= len(t.Rows) {
+		t.Cursor = len(t.Rows) - 1
+	}
+	if t.Cursor < 0 {
+		t.Cursor = 0
+	}
+	if t.Offset < 0 {
+		t.Offset = 0
+	}
 	if t.Cursor < t.Offset {
 		t.Offset = t.Cursor
 	}
@@ -49,25 +102,14 @@ func (t *Table) MoveCursor(delta int) {
 		t.Offset = t.Cursor - t.Height + 1
 	}
 }
-
-// GoToTop moves cursor to the first row.
-func (t *Table) GoToTop() {
-	t.Cursor = 0
-	t.Offset = 0
-}
-
-// GoToBottom moves cursor to the last row.
+func (t *Table) GoToTop() { t.Cursor = 0; t.Offset = 0 }
 func (t *Table) GoToBottom() {
 	t.Cursor = len(t.Rows) - 1
 	if t.Cursor < 0 {
 		t.Cursor = 0
 	}
-	if t.Height > 0 && t.Cursor >= t.Height {
-		t.Offset = t.Cursor - t.Height + 1
-	}
+	t.keepVisible()
 }
-
-// SelectedRow returns the currently selected row data, or nil.
 func (t *Table) SelectedRow() json.RawMessage {
 	if t.Cursor < 0 || t.Cursor >= len(t.Rows) {
 		return nil
@@ -75,147 +117,386 @@ func (t *Table) SelectedRow() json.RawMessage {
 	return t.Rows[t.Cursor]
 }
 
-// View renders the table.
+// ScrollHorizontal scrolls whole columns, keeping the first frozen.
+func (t *Table) ScrollHorizontal(delta int) {
+	t.HorizontalOffset += delta
+	if t.HorizontalOffset < 0 {
+		t.HorizontalOffset = 0
+	}
+	n := len(t.columns()) - 2
+	if n < 0 {
+		n = 0
+	}
+	if t.HorizontalOffset > n {
+		t.HorizontalOffset = n
+	}
+}
+
+// RowAt maps table-local coordinates to a row index. The header has two lines.
+func (t *Table) RowAt(x, y int) (int, bool) {
+	if x < 0 || x >= t.Width || y < 2 {
+		return 0, false
+	}
+	row := t.Offset + y - 2
+	if row < 0 || row >= len(t.Rows) || (t.Height > 0 && y-2 >= t.Height) {
+		return 0, false
+	}
+	return row, true
+}
+
+// SortRows sorts a private copy by raw values; missing values always come last.
+func (t *Table) SortRows(key string, desc bool) {
+	var col Column
+	found := false
+	for _, c := range t.columns() {
+		if c.Key == key && c.Sort != SortNone {
+			col = c
+			found = true
+			break
+		}
+	}
+	if !found {
+		return
+	}
+	rows := append([]json.RawMessage(nil), t.Rows...)
+	sort.SliceStable(rows, func(i, j int) bool {
+		var a, b map[string]json.RawMessage
+		_ = json.Unmarshal(rows[i], &a)
+		_ = json.Unmarshal(rows[j], &b)
+		av, aok := sortValue(a[key], col.Sort)
+		bv, bok := sortValue(b[key], col.Sort)
+		if aok != bok {
+			return aok
+		}
+		if !aok {
+			return false
+		}
+		cmp := strings.Compare(av, bv)
+		if col.Sort == SortNumber {
+			af, _ := strconv.ParseFloat(av, 64)
+			bf, _ := strconv.ParseFloat(bv, 64)
+			cmp = 0
+			if af < bf {
+				cmp = -1
+			} else if af > bf {
+				cmp = 1
+			}
+		}
+		if desc {
+			return cmp > 0
+		}
+		return cmp < 0
+	})
+	t.Rows = rows
+	t.SortField = key
+	t.SortDesc = desc
+}
+func sortValue(raw json.RawMessage, typ SortType) (string, bool) {
+	if len(raw) == 0 || string(raw) == "null" {
+		return "", false
+	}
+	s := jsonValueToString(raw)
+	if s == "" {
+		return "", false
+	}
+	switch typ {
+	case SortNumber:
+		v, e := strconv.ParseFloat(s, 64)
+		if e != nil || math.IsNaN(v) {
+			return "", false
+		}
+	case SortTime:
+		v, e := time.Parse(time.RFC3339Nano, s)
+		if e != nil {
+			return "", false
+		}
+		s = v.UTC().Format("2006-01-02T15:04:05.000000000Z")
+	case SortBool:
+		v, e := strconv.ParseBool(s)
+		if e != nil {
+			return "", false
+		}
+		s = strconv.FormatBool(v)
+	}
+	return s, true
+}
+
+// SemanticBool renders a boolean using caller-provided labels.
+func SemanticBool(raw json.RawMessage, yes, no string) string {
+	s, ok := sortValue(raw, SortBool)
+	if !ok {
+		return jsonValueToString(raw)
+	}
+	if s == "true" {
+		return yes
+	}
+	return no
+}
+
+// RelativeTime formats an RFC3339 value relative to now.
+func RelativeTime(raw json.RawMessage, now time.Time) string {
+	s, ok := sortValue(raw, SortTime)
+	if !ok {
+		return jsonValueToString(raw)
+	}
+	v, _ := time.Parse(time.RFC3339Nano, s)
+	d := now.Sub(v)
+	if d < 0 {
+		return "in " + timeDuration(-d)
+	}
+	return timeDuration(d) + " ago"
+}
+func timeDuration(d time.Duration) string {
+	switch {
+	case d >= 24*time.Hour:
+		return fmt.Sprintf("%dd", int(d/(24*time.Hour)))
+	case d >= time.Hour:
+		return fmt.Sprintf("%dh", int(d/time.Hour))
+	case d >= time.Minute:
+		return fmt.Sprintf("%dm", int(d/time.Minute))
+	default:
+		return fmt.Sprintf("%ds", int(d/time.Second))
+	}
+}
+
+func cellValue(c Column, raw json.RawMessage) string {
+	if c.Renderer != nil {
+		return c.Renderer(raw)
+	}
+	return jsonValueToString(raw)
+}
 func (t *Table) View() string {
-	if len(t.Columns) == 0 || t.Width <= 0 {
+	cols := t.columns()
+	if len(cols) == 0 || t.Width <= 0 {
 		return ""
 	}
-
-	colWidths := t.computeColumnWidths()
-
-	var sb strings.Builder
-
-	// Header row.
-	var headerCells []string
-	for i, col := range t.Columns {
-		cell := col
-		if col == t.SortField {
-			arrow := " ^"
-			if t.SortDesc {
-				arrow = " v"
+	t.keepVisible()
+	widths := t.computeColumnWidths()
+	// Reserve a cell each for focus and marks, even when no marks exist.
+	gutter := 2
+	if gutter > t.Width {
+		gutter = t.Width
+	}
+	avail := t.Width - gutter
+	bar := t.Height > 0 && len(t.Rows) > t.Height && avail > 1
+	if bar {
+		avail--
+	}
+	indices := []int{0}
+	start := 1 + t.HorizontalOffset
+	if start < 1 {
+		start = 1
+	}
+	if start >= len(cols) {
+		start = len(cols) - 1
+	}
+	if start < 1 {
+		start = 1
+	}
+	for i := start; i < len(cols); i++ {
+		indices = append(indices, i)
+	}
+	render := func(fields map[string]json.RawMessage, header bool) string {
+		var b strings.Builder
+		remaining := avail
+		for pos, i := range indices {
+			if remaining <= 0 {
+				break
 			}
-			cell += style.SortIndicator.Render(arrow)
+			if pos > 0 {
+				if remaining <= 2 {
+					break
+				}
+				b.WriteString("  ")
+				remaining -= 2
+			}
+			w := widths[i]
+			if pos == 0 && len(indices) > 1 && remaining > 3 && w > remaining-3 {
+				w = remaining - 3
+			}
+			if w > remaining {
+				w = remaining
+			}
+			c := cols[i]
+			var s string
+			if header {
+				s = c.Title
+				if s == "" {
+					s = c.Key
+				}
+				suffix := ""
+				if c.Key == t.SortField {
+					suffix = " ^"
+					if t.SortDesc {
+						suffix = " v"
+					}
+				} else if c.Sort != SortNone {
+					suffix = " +"
+				}
+				if lipgloss.Width(suffix) < w {
+					s = truncateToWidth(s, w-lipgloss.Width(suffix)) + suffix
+				}
+			} else {
+				s = cellValue(c, fields[c.Key])
+			}
+			s = truncateToWidth(s, w)
+			padding := w - lipgloss.Width(s)
+			if padding < 0 {
+				padding = 0
+			}
+			switch c.Align {
+			case AlignRight:
+				s = strings.Repeat(" ", padding) + s
+			case AlignCenter:
+				l := padding / 2
+				s = strings.Repeat(" ", l) + s + strings.Repeat(" ", padding-l)
+			default:
+				s += strings.Repeat(" ", padding)
+			}
+			b.WriteString(s)
+			remaining -= w
 		}
-		cell = truncateToWidth(cell, colWidths[i])
-		cell = padToWidth(cell, colWidths[i])
-		headerCells = append(headerCells, cell)
+		return b.String()
 	}
-	header := style.TableHeader.Render(strings.Join(headerCells, "  "))
-	sb.WriteString(header)
-	sb.WriteString("\n")
-
-	// Data rows.
-	visibleRows := t.Height
-	if visibleRows <= 0 {
-		visibleRows = len(t.Rows)
+	prefix := strings.Repeat(" ", gutter)
+	header := prefix + render(nil, true)
+	// Position is included only where it fits, without displacing columns.
+	pos := fmt.Sprintf(" %d/%d", t.Cursor+1, len(t.Rows))
+	if len(t.Rows) == 0 {
+		pos = " 0/0"
 	}
-
-	end := t.Offset + visibleRows
-	if end > len(t.Rows) {
-		end = len(t.Rows)
+	if lipgloss.Width(header)+len(pos) <= t.Width {
+		header += pos
 	}
-
+	var b strings.Builder
+	b.WriteString(style.TableHeader.Render(header))
+	b.WriteByte('\n')
+	end := len(t.Rows)
+	if t.Height > 0 && t.Offset+t.Height < end {
+		end = t.Offset + t.Height
+	}
 	for i := t.Offset; i < end; i++ {
-		row := t.Rows[i]
-		fields := extractFields(row)
-
-		var cells []string
-		for ci, col := range t.Columns {
-			val := fields[col]
-			val = truncateToWidth(val, colWidths[ci])
-			val = padToWidth(val, colWidths[ci])
-			cells = append(cells, val)
+		var fields map[string]json.RawMessage
+		_ = json.Unmarshal(t.Rows[i], &fields)
+		g := ""
+		if gutter > 0 {
+			if i == t.Cursor {
+				g = style.Glyphs().Selected
+			} else {
+				g = " "
+			}
 		}
-
-		line := strings.Join(cells, "  ")
+		if gutter > 1 {
+			if t.Marks[i] {
+				g += "*"
+			} else {
+				g += " "
+			}
+		}
+		line := g + render(fields, false)
+		if bar {
+			line = padToWidth(line, t.Width-1)
+			marker := "."
+			if t.Height == 1 || i-t.Offset == t.Offset*(t.Height-1)/(len(t.Rows)-t.Height) {
+				marker = "#"
+			}
+			line += marker
+		}
 		if i == t.Cursor {
-			line = style.SelectedRow.Width(t.Width).Render(line)
+			line = style.Selected.Render(line)
 		} else {
 			line = style.NormalRow.Render(line)
 		}
-		sb.WriteString(line)
+		b.WriteString(line)
 		if i < end-1 {
-			sb.WriteString("\n")
+			b.WriteByte('\n')
 		}
 	}
-
-	return sb.String()
+	return b.String()
 }
 
-// computeColumnWidths distributes available width across columns.
 func (t *Table) computeColumnWidths() []int {
-	n := len(t.Columns)
-	if n == 0 {
+	cols := t.columns()
+	if len(cols) == 0 {
 		return nil
 	}
-
-	// Return cached widths when inputs haven't changed.
-	if t.cachedWidths != nil &&
-		t.cacheRowCount == len(t.Rows) &&
-		t.cacheColCount == n &&
-		t.cacheWidth == t.Width {
+	h := fnv.New64a()
+	fmt.Fprintf(h, "%d/%d/%s/%t/", t.Width, t.Revision, style.Glyphs().Selected, style.Plain())
+	for _, c := range cols {
+		fmt.Fprintf(h, "%s/%s/%d/%d/%d/%d/%p/", c.Key, c.Title, c.MinWidth, c.Flex, c.Align, c.Sort, c.Renderer)
+	}
+	for _, row := range t.Rows {
+		h.Write(row)
+		h.Write([]byte{0})
+	}
+	key := h.Sum64()
+	if t.cachedWidths != nil && key == t.cacheKey {
 		return t.cachedWidths
 	}
-
-	// Reserve 2 chars gap between columns.
-	available := t.Width - (n-1)*2
-	if available < n {
-		available = n
+	widths := make([]int, len(cols))
+	for i, c := range cols {
+		title := c.Title
+		if title == "" {
+			title = c.Key
+		}
+		widths[i] = lipgloss.Width(title) + 2
+		if widths[i] < c.MinWidth {
+			widths[i] = c.MinWidth
+		}
+		if widths[i] < 1 {
+			widths[i] = 1
+		}
 	}
-
-	// Start with header widths, then scan data for max.
-	widths := make([]int, n)
-	for i, col := range t.Columns {
-		widths[i] = len(col) + 2 // Extra space for sort indicator
+	n := len(t.Rows)
+	if n > 100 {
+		n = 100
 	}
-
-	// Sample up to 100 rows for width calculation.
-	sampleSize := len(t.Rows)
-	if sampleSize > 100 {
-		sampleSize = 100
-	}
-	for _, row := range t.Rows[:sampleSize] {
-		fields := extractFields(row)
-		for i, col := range t.Columns {
-			val := fields[col]
-			if len(val) > widths[i] {
-				widths[i] = len(val)
+	for _, row := range t.Rows[:n] {
+		var fields map[string]json.RawMessage
+		_ = json.Unmarshal(row, &fields)
+		for i, c := range cols {
+			w := lipgloss.Width(cellValue(c, fields[c.Key]))
+			if w > widths[i] {
+				widths[i] = w
 			}
 		}
 	}
-
-	// Cap each column at available/n*2 to prevent one column from dominating.
-	maxCol := available * 2 / n
-	if maxCol < 10 {
-		maxCol = 10
+	// Limit oversized columns, but preserve declared minima.
+	capWidth := t.Width * 2 / len(cols)
+	if capWidth < 10 {
+		capWidth = 10
 	}
-	for i := range widths {
-		if widths[i] > maxCol {
-			widths[i] = maxCol
+	for i, c := range cols {
+		limit := capWidth
+		if c.MinWidth > limit {
+			limit = c.MinWidth
+		}
+		if widths[i] > limit {
+			widths[i] = limit
 		}
 	}
-
-	// Distribute remaining space proportionally.
-	total := 0
-	for _, w := range widths {
-		total += w
+	// Flex consumes unused space only; columns remain scrollable when they exceed it.
+	available := t.Width - 2 - 2*(len(cols)-1)
+	total, flex := 0, 0
+	for i, c := range cols {
+		total += widths[i]
+		if c.Flex > 0 {
+			flex += c.Flex
+		}
 	}
-	if total > available {
-		// Shrink proportionally.
-		for i := range widths {
-			widths[i] = widths[i] * available / total
-			if widths[i] < 4 {
-				widths[i] = 4
+	if available > total && flex > 0 {
+		extra := available - total
+		for i, c := range cols {
+			if c.Flex > 0 {
+				add := extra * c.Flex / flex
+				widths[i] += add
+				extra -= add
+				flex -= c.Flex
 			}
 		}
 	}
-
-	// Update cache.
 	t.cachedWidths = widths
-	t.cacheRowCount = len(t.Rows)
-	t.cacheColCount = n
-	t.cacheWidth = t.Width
-
+	t.cacheKey = key
 	return widths
 }
 
@@ -275,24 +556,13 @@ func jsonValueToString(v json.RawMessage) string {
 }
 
 func truncateToWidth(s string, maxWidth int) string {
+	if maxWidth <= 0 {
+		return ""
+	}
 	if lipgloss.Width(s) <= maxWidth {
 		return s
 	}
-	if maxWidth <= 3 {
-		if maxWidth <= 0 {
-			return ""
-		}
-		return s[:maxWidth]
-	}
-	runes := []rune(s)
-	for len(runes) > 0 && runeWidth(runes) > maxWidth-1 {
-		runes = runes[:len(runes)-1]
-	}
-	return string(runes) + "~"
-}
-
-func runeWidth(runes []rune) int {
-	return lipgloss.Width(string(runes))
+	return ansi.Truncate(s, maxWidth, "~")
 }
 
 func padToWidth(s string, width int) string {
