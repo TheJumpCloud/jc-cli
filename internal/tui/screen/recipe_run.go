@@ -7,6 +7,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"sync/atomic"
 
 	"github.com/TheJumpCloud/jc-cli/internal/recipe"
 	"github.com/TheJumpCloud/jc-cli/internal/tui"
@@ -68,6 +69,7 @@ type RecipeRunScreen struct {
 	pipeR      *io.PipeReader
 	pipeW      *io.PipeWriter
 	pipeReader *bufio.Reader // created once when the pipe is; prevents buffered-data loss across reads
+	disposed   atomic.Bool
 
 	width  int
 	height int
@@ -107,6 +109,7 @@ func (s *RecipeRunScreen) Title() string {
 func (s *RecipeRunScreen) Mount(scope tui.FrameScope) { s.scope = scope }
 
 func (s *RecipeRunScreen) Dispose() {
+	s.disposed.Store(true)
 	if s.pipeR != nil {
 		_ = s.pipeR.Close()
 	}
@@ -146,7 +149,7 @@ func (s *RecipeRunScreen) Init() tea.Cmd {
 	// (anything read past the \n) isn't discarded between Cmd invocations.
 	s.pipeReader = bufio.NewReader(s.pipeR)
 
-	r, params, dispatcher, pipeW, scope := s.recipe, s.params, RecipeDispatcher, s.pipeW, s.scope
+	r, params, dispatcher, pipeW, scope := s.recipe, s.params, s.guardDispatcher(RecipeDispatcher), s.pipeW, s.scope
 	go func() {
 		result, err := r.Execute(dispatcher, params, pipeW)
 		_ = pipeW.Close()
@@ -159,6 +162,16 @@ func (s *RecipeRunScreen) Init() tea.Cmd {
 		func() tea.Msg { return recipeStartMsg{stepIdx: 0} },
 		s.readNextLine(),
 	)
+}
+
+// guardDispatcher prevents subsequent steps from starting after the screen is disposed.
+func (s *RecipeRunScreen) guardDispatcher(dispatch recipe.CommandDispatcher) recipe.CommandDispatcher {
+	return func(args []string) (string, error) {
+		if s.disposed.Load() {
+			return "", fmt.Errorf("recipe cancelled")
+		}
+		return dispatch(args)
+	}
 }
 
 // readNextLine returns a Cmd that reads one line from the progress pipe.
@@ -430,7 +443,7 @@ func (s *RecipeRunScreen) View() string {
 	if s.done {
 		keys = "enter: back  esc: back"
 	} else {
-		keys = "esc: back (running in background)"
+		keys = "esc: cancel after current step"
 	}
 	if scrollHint != "" {
 		sb.WriteString(style.DimRow.Render(scrollHint))
