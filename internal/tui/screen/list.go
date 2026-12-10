@@ -14,6 +14,7 @@ import (
 	"github.com/TheJumpCloud/jc-cli/internal/tui"
 	"github.com/TheJumpCloud/jc-cli/internal/tui/component"
 	"github.com/TheJumpCloud/jc-cli/internal/tui/fetch"
+	"github.com/TheJumpCloud/jc-cli/internal/tui/session"
 	"github.com/TheJumpCloud/jc-cli/internal/tui/style"
 	"github.com/atotto/clipboard"
 	"github.com/charmbracelet/bubbles/key"
@@ -44,7 +45,10 @@ type ListScreen struct {
 	width      int
 	height     int
 	exporting  bool
+	session    *session.Session
 }
+
+func (l *ListScreen) SetSession(s *session.Session) { l.session = s }
 
 // NewListScreen creates a list screen for the given resource.
 func NewListScreen(entry tui.ResourceEntry) *ListScreen {
@@ -288,6 +292,16 @@ func (l *ListScreen) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			}
 
 		case msg.String() == "n":
+			if l.entry.Key != "workflow-templates" && !hasVerb(l.entry.Schema.Verbs, "create") {
+				return l, nil
+			}
+			if l.session == nil || l.session.Role() != "" {
+				profile := "no session"
+				if l.session != nil {
+					profile = "profile " + l.session.Profile()
+				}
+				return l, func() tea.Msg { return tui.FlashMsg{Text: "Write blocked by " + profile} }
+			}
 			// Workflow templates are list/get, so the generic create form
 			// does not apply — but "new" should still mean new here. Starting
 			// from the catalog without picking a template authors from a
@@ -358,6 +372,9 @@ func (l *ListScreen) openDetail() tea.Cmd {
 // HelpKeys advertises this list's own keys in the status bar. n has always
 // worked on any list with the create verb, and was never shown anywhere.
 func (l *ListScreen) HelpKeys() string {
+	if l.session == nil || l.session.Role() != "" {
+		return ""
+	}
 	var keys []string
 	if l.entry.Key == "workflow-templates" {
 		keys = append(keys, "n:new workflow")
