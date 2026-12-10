@@ -36,7 +36,7 @@ func TestHomeFitsShortTerminal(t *testing.T) {
 		bookmarks     []string
 		wantAbove     bool
 	}{
-		{name: "height 20, scrolled", height: 20, downs: 12, wantAbove: true},
+		{name: "height 20, scrolled", height: 20, downs: 12},
 		{name: "height 20, top", height: 20},
 		{name: "height 5", height: 5, downs: 7, wantAbove: true},
 		{name: "height 6, every row", height: 6, downs: 30, wantAbove: true},
@@ -65,12 +65,9 @@ func TestHomeFitsShortTerminal(t *testing.T) {
 
 			view := h.View()
 			lines := strings.Split(view, "\n")
-			limit := tc.height - appChromeReserve
+			limit := tc.height
 			if tc.height <= 0 {
 				limit = 1 + defaultWindowBudget
-			}
-			if tc.height > 0 && limit < 1+minWindowBudget {
-				limit = 1 + minWindowBudget
 			}
 			if len(lines) > limit {
 				t.Errorf("view is %d lines, more than the %d available", len(lines), limit)
@@ -87,6 +84,18 @@ func TestHomeFitsShortTerminal(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestHomeZeroHeightIsKnownTiny(t *testing.T) {
+	overrideBookmarks(t, nil)
+	h := NewHomeScreen(tui.BuildRegistry())
+	h.Update(tea.WindowSizeMsg{Width: 80, Height: 0})
+	view := h.View()
+	if view != "" {
+		t.Fatalf("known zero height rendered %q", view)
+	}
+	h.Update(tea.WindowSizeMsg{Width: 80, Height: 1})
+	selectedLine(t, h.View(), h.currentGridEntry().DisplayName)
 }
 
 // Moving through every entry keeps the cursor on screen at a small height.

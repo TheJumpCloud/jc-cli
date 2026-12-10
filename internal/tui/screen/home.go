@@ -43,6 +43,7 @@ type HomeScreen struct {
 	inBookmarks bool // true when cursor is in the bookmarks section
 	width       int
 	height      int
+	sized       bool
 	columns     int // responsive column count (1-3)
 	bookmarks   map[string]bool
 }
@@ -202,6 +203,7 @@ func (h *HomeScreen) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case tea.WindowSizeMsg:
 		h.width = msg.Width
 		h.height = msg.Height
+		h.sized = true
 		h.updateColumns()
 		h.clampGridCursor()
 		return h, nil
@@ -678,8 +680,14 @@ func (h *HomeScreen) viewGridMode() string {
 func (h *HomeScreen) fitHeight(view string, selLine int) string {
 	lines := strings.Split(strings.TrimRight(view, "\n"), "\n")
 	budget := 0 // unknown: windowLines uses its default
-	if h.height > 0 {
-		budget = h.height - 1 - appChromeReserve // the title, and the app's status bar
+	if h.sized {
+		if h.height <= 0 {
+			return ""
+		}
+		if h.height == 1 {
+			return strings.Join(windowLines(lines[1:], selLine-1, 1), "\n")
+		}
+		budget = h.height - 1 // the title
 	}
 	win := windowLines(lines[1:], selLine-1, budget)
 	return strings.Join(append([]string{lines[0]}, win...), "\n")
