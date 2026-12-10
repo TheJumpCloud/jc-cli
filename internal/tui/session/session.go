@@ -75,7 +75,14 @@ var allowed = map[string]bool{
 	"jc users create": true, "jc users update": true, "jc users delete": true,
 	"jc users lock": true, "jc users unlock": true, "jc users reset-password": true,
 	"jc users reset-mfa": true, "jc graph bind": true, "jc graph unbind": true,
-	"jc recipe run":   true,
+	"jc recipe run": true, "jc bundle apply": true,
+	"jc devices update": true, "jc devices delete": true,
+	"jc devices settings sign-in set": true, "jc devices settings password-sync set": true,
+	"jc org update": true, "jc workflows create": true,
+	"jc iplists create": true, "jc iplists update": true, "jc iplists delete": true,
+	"jc policies create": true, "jc policies update": true, "jc policies delete": true,
+	"jc apple-mdm payloads create-policy":  true,
+	"jc windows-mdm oma-uri create-policy": true, "jc windows-mdm registry create-policy": true,
 	"local bookmarks": true,
 }
 

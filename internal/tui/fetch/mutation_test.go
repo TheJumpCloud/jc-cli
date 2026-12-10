@@ -11,6 +11,8 @@ import (
 	"github.com/TheJumpCloud/jc-cli/internal/api"
 )
 
+func testMutationAuthorization() error { return nil }
+
 func TestDeleteV1(t *testing.T) {
 	var method, path string
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -30,7 +32,7 @@ func TestDeleteV1(t *testing.T) {
 	f.Cache.Set("v1:users:/systemusers:{}", nil, ListTTL)
 
 	gen := NextGeneration()
-	cmd := f.DeleteV1("users", "/systemusers", "aabbccddee112233aabb0011", gen)
+	cmd := f.DeleteV1("users", "/systemusers", "aabbccddee112233aabb0011", gen, testMutationAuthorization)
 	msg := cmd()
 
 	result, ok := msg.(MutationResultMsg)
@@ -71,7 +73,7 @@ func TestDeleteV2(t *testing.T) {
 	}
 
 	gen := NextGeneration()
-	cmd := f.DeleteV2("iplists", "/iplists", "aabbccddee112233aabb0022", gen)
+	cmd := f.DeleteV2("iplists", "/iplists", "aabbccddee112233aabb0022", gen, testMutationAuthorization)
 	msg := cmd()
 
 	result := msg.(MutationResultMsg)
@@ -111,7 +113,7 @@ func TestCreateV1(t *testing.T) {
 	cmd := f.CreateV1("users", "/systemusers", map[string]any{
 		"username": "alice",
 		"email":    "alice@example.com",
-	}, gen)
+	}, gen, testMutationAuthorization)
 	msg := cmd()
 
 	result := msg.(MutationResultMsg)
@@ -160,7 +162,7 @@ func TestCreateV2(t *testing.T) {
 	gen := NextGeneration()
 	cmd := f.CreateV2("iplists", "/iplists", map[string]any{
 		"name": "Test List",
-	}, gen)
+	}, gen, testMutationAuthorization)
 	msg := cmd()
 
 	result := msg.(MutationResultMsg)
@@ -196,7 +198,7 @@ func TestUpdateV1(t *testing.T) {
 	gen := NextGeneration()
 	cmd := f.UpdateV1("users", "/systemusers", "aabbccddee112233aabb0033", map[string]any{
 		"email": "updated@example.com",
-	}, gen)
+	}, gen, testMutationAuthorization)
 	msg := cmd()
 
 	result := msg.(MutationResultMsg)
@@ -241,7 +243,7 @@ func TestUpdateV1_ApplicationsSendFullBodyAndVerify(t *testing.T) {
 		Cache:       NewCache(),
 		NewV1Client: func() (*api.V1Client, error) { return newTestV1Client(srv.URL) },
 	}
-	msg := f.UpdateV1("apps", "/applications", "aabbccddee112233aabb2001", map[string]any{"displayLabel": "New"}, NextGeneration())()
+	msg := f.UpdateV1("apps", "/applications", "aabbccddee112233aabb2001", map[string]any{"displayLabel": "New"}, NextGeneration(), testMutationAuthorization)()
 	if res := msg.(MutationResultMsg); res.Err != nil {
 		t.Fatalf("unexpected error: %v", res.Err)
 	}
@@ -250,12 +252,12 @@ func TestUpdateV1_ApplicationsSendFullBodyAndVerify(t *testing.T) {
 	}
 
 	ignore = true
-	msg = f.UpdateV1("apps", "/applications", "aabbccddee112233aabb2001", map[string]any{"displayLabel": "New"}, NextGeneration())()
+	msg = f.UpdateV1("apps", "/applications", "aabbccddee112233aabb2001", map[string]any{"displayLabel": "New"}, NextGeneration(), testMutationAuthorization)()
 	if res := msg.(MutationResultMsg); res.Err == nil {
 		t.Error("a change the server ignored must be reported as an error")
 	}
 
-	msg = f.UpdateV1("apps", "/applications", "aabbccddee112233aabb2001", map[string]any{"name": "slack"}, NextGeneration())()
+	msg = f.UpdateV1("apps", "/applications", "aabbccddee112233aabb2001", map[string]any{"name": "slack"}, NextGeneration(), testMutationAuthorization)()
 	if res := msg.(MutationResultMsg); res.Err == nil {
 		t.Error("changing the connector key must be refused")
 	}
@@ -279,7 +281,7 @@ func TestUpdateV2(t *testing.T) {
 	gen := NextGeneration()
 	cmd := f.UpdateV2("iplists", "/iplists", "aabbccddee112233aabb0044", map[string]any{
 		"name": "Updated",
-	}, gen)
+	}, gen, testMutationAuthorization)
 	msg := cmd()
 
 	result := msg.(MutationResultMsg)
@@ -307,7 +309,7 @@ func TestDeleteV1_Error(t *testing.T) {
 	}
 
 	gen := NextGeneration()
-	cmd := f.DeleteV1("users", "/systemusers", "aabbccddee112233aabb0055", gen)
+	cmd := f.DeleteV1("users", "/systemusers", "aabbccddee112233aabb0055", gen, testMutationAuthorization)
 	msg := cmd()
 
 	result := msg.(MutationResultMsg)
@@ -329,7 +331,7 @@ func TestCreateV2_Error(t *testing.T) {
 	}
 
 	gen := NextGeneration()
-	cmd := f.CreateV2("iplists", "/iplists", map[string]any{}, gen)
+	cmd := f.CreateV2("iplists", "/iplists", map[string]any{}, gen, testMutationAuthorization)
 	msg := cmd()
 
 	result := msg.(MutationResultMsg)

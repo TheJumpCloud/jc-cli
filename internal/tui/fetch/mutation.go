@@ -19,9 +19,20 @@ type MutationResultMsg struct {
 	Err         error
 }
 
+// mutationGuard must consume a single-use authorization immediately before a write.
+func mutationGuard(guards []func() error) error {
+	if len(guards) != 1 || guards[0] == nil {
+		return fmt.Errorf("missing write authorization")
+	}
+	return guards[0]()
+}
+
 // DeleteV1 deletes a V1 resource and invalidates the cache.
-func (f *Fetcher) DeleteV1(resourceKey, endpoint, id string, gen int64) tea.Cmd {
+func (f *Fetcher) DeleteV1(resourceKey, endpoint, id string, gen int64, guards ...func() error) tea.Cmd {
 	return func() tea.Msg {
+		if err := mutationGuard(guards); err != nil {
+			return MutationResultMsg{ResourceKey: resourceKey, Generation: gen, Err: err}
+		}
 		client, err := f.NewV1Client()
 		if err != nil {
 			return MutationResultMsg{ResourceKey: resourceKey, Generation: gen, Err: err}
@@ -42,8 +53,11 @@ func (f *Fetcher) DeleteV1(resourceKey, endpoint, id string, gen int64) tea.Cmd 
 }
 
 // DeleteV2 deletes a V2 resource and invalidates the cache.
-func (f *Fetcher) DeleteV2(resourceKey, endpoint, id string, gen int64) tea.Cmd {
+func (f *Fetcher) DeleteV2(resourceKey, endpoint, id string, gen int64, guards ...func() error) tea.Cmd {
 	return func() tea.Msg {
+		if err := mutationGuard(guards); err != nil {
+			return MutationResultMsg{ResourceKey: resourceKey, Generation: gen, Err: err}
+		}
 		client, err := f.NewV2Client()
 		if err != nil {
 			return MutationResultMsg{ResourceKey: resourceKey, Generation: gen, Err: err}
@@ -64,8 +78,11 @@ func (f *Fetcher) DeleteV2(resourceKey, endpoint, id string, gen int64) tea.Cmd 
 }
 
 // CreateV1 creates a V1 resource and invalidates the cache.
-func (f *Fetcher) CreateV1(resourceKey, endpoint string, body map[string]any, gen int64) tea.Cmd {
+func (f *Fetcher) CreateV1(resourceKey, endpoint string, body map[string]any, gen int64, guards ...func() error) tea.Cmd {
 	return func() tea.Msg {
+		if err := mutationGuard(guards); err != nil {
+			return MutationResultMsg{ResourceKey: resourceKey, Generation: gen, Err: err}
+		}
 		client, err := f.NewV1Client()
 		if err != nil {
 			return MutationResultMsg{ResourceKey: resourceKey, Generation: gen, Err: err}
@@ -86,8 +103,11 @@ func (f *Fetcher) CreateV1(resourceKey, endpoint string, body map[string]any, ge
 }
 
 // CreateV2 creates a V2 resource and invalidates the cache.
-func (f *Fetcher) CreateV2(resourceKey, endpoint string, body map[string]any, gen int64) tea.Cmd {
+func (f *Fetcher) CreateV2(resourceKey, endpoint string, body map[string]any, gen int64, guards ...func() error) tea.Cmd {
 	return func() tea.Msg {
+		if err := mutationGuard(guards); err != nil {
+			return MutationResultMsg{ResourceKey: resourceKey, Generation: gen, Err: err}
+		}
 		client, err := f.NewV2Client()
 		if err != nil {
 			return MutationResultMsg{ResourceKey: resourceKey, Generation: gen, Err: err}
@@ -108,8 +128,11 @@ func (f *Fetcher) CreateV2(resourceKey, endpoint string, body map[string]any, ge
 }
 
 // UpdateV1 updates a V1 resource and invalidates the cache.
-func (f *Fetcher) UpdateV1(resourceKey, endpoint, id string, body map[string]any, gen int64) tea.Cmd {
+func (f *Fetcher) UpdateV1(resourceKey, endpoint, id string, body map[string]any, gen int64, guards ...func() error) tea.Cmd {
 	return func() tea.Msg {
+		if err := mutationGuard(guards); err != nil {
+			return MutationResultMsg{ResourceKey: resourceKey, Generation: gen, Err: err}
+		}
 		client, err := f.NewV1Client()
 		if err != nil {
 			return MutationResultMsg{ResourceKey: resourceKey, Generation: gen, Err: err}
@@ -140,8 +163,11 @@ func (f *Fetcher) UpdateV1(resourceKey, endpoint, id string, body map[string]any
 }
 
 // UpdateV2 updates a V2 resource and invalidates the cache.
-func (f *Fetcher) UpdateV2(resourceKey, endpoint, id string, body map[string]any, gen int64) tea.Cmd {
+func (f *Fetcher) UpdateV2(resourceKey, endpoint, id string, body map[string]any, gen int64, guards ...func() error) tea.Cmd {
 	return func() tea.Msg {
+		if err := mutationGuard(guards); err != nil {
+			return MutationResultMsg{ResourceKey: resourceKey, Generation: gen, Err: err}
+		}
 		client, err := f.NewV2Client()
 		if err != nil {
 			return MutationResultMsg{ResourceKey: resourceKey, Generation: gen, Err: err}
