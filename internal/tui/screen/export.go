@@ -3,10 +3,13 @@ package screen
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
+	"unicode"
 
 	"github.com/TheJumpCloud/jc-cli/internal/output"
 	"github.com/TheJumpCloud/jc-cli/internal/text"
@@ -24,15 +27,25 @@ func exportListToClipboard(rows []json.RawMessage, fields []string) (string, err
 	if err := output.WriteList(&buf, rows, opts); err != nil {
 		return "", fmt.Errorf("format error: %w", err)
 	}
-	if err := clipboardWriteFunc(buf.String()); err != nil {
-		return "", fmt.Errorf("clipboard error: %w", err)
+	return clipboardFlash(buf.String(), fmt.Sprintf("Copied %s as JSON", text.Count(len(rows), "item")))
+}
+
+// clipboardFlash copies data and returns the honest flash text: copied only
+// for a native success, the OSC52 notice for a terminal attempt, else an error.
+func clipboardFlash(data, copied string) (string, error) {
+	r := CopyToClipboard(data)
+	if r.Outcome == ClipboardFailed {
+		return "", errors.New(r.Flash("").Text)
 	}
-	return fmt.Sprintf("Copied %s as JSON", text.Count(len(rows), "item")), nil
+	return r.Flash(copied).Text, nil
 }
 
 // exportListToFile writes rows to a file in the given format.
 func exportListToFile(rows []json.RawMessage, fields []string, format output.Format, resourceKey, ext string) (string, error) {
-	path := exportFilePath(resourceKey, ext)
+	path, err := exportFilePath(resourceKey, ext)
+	if err != nil {
+		return "", err
+	}
 
 	opts := output.Options{
 		Format:        format,
@@ -85,15 +98,15 @@ func exportSingleToClipboard(data json.RawMessage) (string, error) {
 	if err := output.WriteSingle(&buf, data, opts); err != nil {
 		return "", fmt.Errorf("format error: %w", err)
 	}
-	if err := clipboardWriteFunc(buf.String()); err != nil {
-		return "", fmt.Errorf("clipboard error: %w", err)
-	}
-	return "Copied resource as JSON", nil
+	return clipboardFlash(buf.String(), "Copied resource as JSON")
 }
 
 // exportSingleToFile writes a single object as JSON to a file.
 func exportSingleToFile(data json.RawMessage, resourceKey, ext string) (string, error) {
-	path := exportFilePath(resourceKey, ext)
+	path, err := exportFilePath(resourceKey, ext)
+	if err != nil {
+		return "", err
+	}
 
 	var buf bytes.Buffer
 	opts := output.Options{
@@ -131,15 +144,41 @@ func exportSingleToFileAt(data json.RawMessage, path string) (string, error) {
 	return fmt.Sprintf("Exported to %s", path), nil
 }
 
-// exportFilePath builds a path like ~/Downloads/jc-{key}-{timestamp}.{ext}.
-func exportFilePath(resourceKey, ext string) string {
-	home, err := os.UserHomeDir()
-	if err != nil {
-		home = "."
+// Seams for the export location; tests replace them.
+var (
+	userHomeDir = os.UserHomeDir
+	getwd       = os.Getwd
+)
+
+// exportDir is an existing ~/Downloads, else the absolute working directory.
+func exportDir() (string, error) {
+	if home, err := userHomeDir(); err == nil {
+		d := filepath.Join(home, "Downloads")
+		if fi, err := os.Stat(d); err == nil && fi.IsDir() {
+			return d, nil
+		}
 	}
+	wd, err := getwd()
+	if err != nil {
+		return "", fmt.Errorf("find export directory: %w", err)
+	}
+	return filepath.Abs(wd)
+}
+
+// exportFilePath builds an absolute path like {dir}/jc-{key}-{timestamp}.{ext}.
+func exportFilePath(resourceKey, ext string) (string, error) {
+	dir, err := exportDir()
+	if err != nil {
+		return "", err
+	}
+	key := strings.Map(func(r rune) rune {
+		if r < 0x80 && (unicode.IsLetter(r) || unicode.IsDigit(r) || r == '-' || r == '_') {
+			return r
+		}
+		return '_'
+	}, resourceKey)
 	ts := time.Now().Format("20060102-150405")
-	name := fmt.Sprintf("jc-%s-%s.%s", resourceKey, ts, ext)
-	return filepath.Join(home, "Downloads", name)
+	return filepath.Join(dir, fmt.Sprintf("jc-%s-%s.%s", key, ts, ext)), nil
 }
 
 // writeFileAtomic writes data to path using a temp file + rename for safety.

@@ -16,15 +16,10 @@ import (
 	"github.com/TheJumpCloud/jc-cli/internal/tui/fetch"
 	"github.com/TheJumpCloud/jc-cli/internal/tui/session"
 	"github.com/TheJumpCloud/jc-cli/internal/tui/style"
-	"github.com/atotto/clipboard"
 	"github.com/charmbracelet/bubbles/key"
 	"github.com/charmbracelet/bubbles/spinner"
 	tea "github.com/charmbracelet/bubbletea"
 )
-
-// clipboardWriteFunc is the function used to write to clipboard.
-// Overridden in tests to avoid real clipboard access.
-var clipboardWriteFunc = clipboard.WriteAll
 
 // ListScreen displays a filterable, sortable list of resources.
 type ListScreen struct {
@@ -474,8 +469,8 @@ func (l *ListScreen) copySelectedID() tea.Cmd {
 		return nil
 	}
 
-	_ = clipboardWriteFunc(id)
-	return func() tea.Msg { return tui.FlashMsg{Text: "Copied: " + id} }
+	flash := CopyToClipboard(id).Flash("Copied: " + id)
+	return func() tea.Msg { return flash }
 }
 
 func (l *ListScreen) handleExportKey(msg tea.KeyMsg) tea.Cmd {
