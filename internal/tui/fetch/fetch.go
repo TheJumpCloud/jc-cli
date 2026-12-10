@@ -81,6 +81,7 @@ type CountResultMsg struct {
 	Err         error
 }
 
+// TODO: Add filtered counts only after the endpoint's filtered totalCount contract is verified.
 // FetchV1Count fetches only the total count for a V1 resource using a minimal
 // request (limit=1). V1 responses include totalCount in the body regardless
 // of the limit, so we get an accurate count without loading all records.
@@ -149,7 +150,7 @@ func (f *Fetcher) FetchV1List(resourceKey, endpoint string, opts api.ListOptions
 // multi-field search. Only users and devices have these endpoints.
 func (f *Fetcher) FetchV1Search(resourceKey, searchEndpoint, term string, fields []string, sort string, filters []filter.Expression, gen int64) tea.Cmd {
 	return func() tea.Msg {
-		cacheKey := fmt.Sprintf("v1search:%s:%s:%s:%s:%v", resourceKey, searchEndpoint, term, sort, filters)
+		cacheKey := fmt.Sprintf("v1search:%s:%s:%s:%s:%v:%v", resourceKey, searchEndpoint, term, sort, fields, filters)
 
 		if data, ok := f.Cache.Get(cacheKey); ok {
 			return ListResultMsg{
