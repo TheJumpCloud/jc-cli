@@ -783,7 +783,7 @@ var commandClass = map[string]string{
 	"jc system-insights tables": ClassReadOnly,
 
 	// tui — interactive launcher; runs whatever the user picks.
-	"jc tui": ClassInternal,
+	"jc tui": ClassDestructive,
 
 	// user-states — scheduled suspend/reactivate.
 	"jc user-states create": ClassMutating,
