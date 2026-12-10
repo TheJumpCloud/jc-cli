@@ -146,7 +146,6 @@ func (s *BundleApplyScreen) planAction() (session.Action, error) {
 }
 
 func (s *BundleApplyScreen) executeCmd() tea.Cmd {
-	p := s.plan
 	action, _ := s.planAction()
 	authorization, currentSession := s.authorization, s.session
 	s.authorization = nil
@@ -154,14 +153,9 @@ func (s *BundleApplyScreen) executeCmd() tea.Cmd {
 		if err := authorization.Consume(currentSession, action); err != nil {
 			return bundleApplyDoneMsg{err: err}
 		}
-		client, err := newV2ClientForBundles()
-		if err != nil {
-			return bundleApplyDoneMsg{err: fmt.Errorf("building v2 client: %w", err)}
-		}
-		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
-		defer cancel()
-		result, err := p.Execute(ctx, client)
-		return bundleApplyDoneMsg{result: result, err: err}
+		// shortcut: ApplyPlan hides the actual policy bodies, so its serialized
+		// summary cannot authorize execution; enable when bundle exposes them.
+		return bundleApplyDoneMsg{err: fmt.Errorf("bundle apply blocked: exact policy bodies are unavailable for authorization")}
 	}
 }
 

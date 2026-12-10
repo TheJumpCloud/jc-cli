@@ -120,14 +120,14 @@ func (s *RecipeRunScreen) SetSession(sess *session.Session) { s.session = sess }
 
 func (s *RecipeRunScreen) Dispose() {
 	s.disposed.Store(true)
-	s.mu.Lock()
-	s.mu.Unlock()
 	if s.pipeR != nil {
 		_ = s.pipeR.Close()
 	}
 	if s.pipeW != nil {
 		_ = s.pipeW.Close()
 	}
+	s.mu.Lock()
+	s.mu.Unlock()
 }
 
 func (s *RecipeRunScreen) Init() tea.Cmd {
@@ -163,7 +163,7 @@ func (s *RecipeRunScreen) Init() tea.Cmd {
 		s.done = true
 		return nil
 	}
-	if err := s.session.Check(s.action); err != nil {
+	if err := writeGuard(s.session, s.action); err != nil {
 		s.err = fmt.Sprintf("Recipe blocked: %v", err)
 		s.done = true
 	}
@@ -236,7 +236,7 @@ func (s *RecipeRunScreen) guardDispatcher(dispatch recipe.CommandDispatcher) rec
 			}
 		}
 		step := session.NewAction([]string{"jc", args[0], args[1]}, []string{s.recipe.Name}, s.action.Plan)
-		if err := s.session.Check(step); err != nil {
+		if err := writeGuard(s.session, step); err != nil {
 			return "", fmt.Errorf("recipe step blocked: %w", err)
 		}
 		// Dispose marks cancellation before waiting for any in-flight dispatch.
