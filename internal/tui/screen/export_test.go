@@ -2,6 +2,7 @@ package screen
 
 import (
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -138,15 +139,88 @@ func TestExportSingleToFile(t *testing.T) {
 	}
 }
 
+func setHome(t *testing.T, home string) {
+	t.Helper()
+	old := userHomeDir
+	userHomeDir = func() (string, error) { return home, nil }
+	t.Cleanup(func() { userHomeDir = old })
+}
+
 func TestExportFilePath(t *testing.T) {
-	path := exportFilePath("users", "json")
-	if !strings.Contains(path, "jc-users-") {
-		t.Errorf("path = %q, want to contain 'jc-users-'", path)
+	home := t.TempDir()
+	setHome(t, home)
+	if err := os.Mkdir(filepath.Join(home, "Downloads"), 0o755); err != nil {
+		t.Fatal(err)
 	}
-	if !strings.HasSuffix(path, ".json") {
-		t.Errorf("path = %q, want .json suffix", path)
+	path, err := exportFilePath("users", "json")
+	if err != nil {
+		t.Fatal(err)
 	}
-	if !strings.Contains(path, "Downloads") {
-		t.Errorf("path = %q, want to contain 'Downloads'", path)
+	if filepath.Dir(path) != filepath.Join(home, "Downloads") || !strings.Contains(path, "jc-users-") || !strings.HasSuffix(path, ".json") {
+		t.Errorf("path = %q", path)
+	}
+}
+
+func TestExportFilePathFallsBackToAbsoluteCwd(t *testing.T) {
+	home, wd := t.TempDir(), t.TempDir()
+	setHome(t, home) // no Downloads here, and none is created
+	oldWd := getwd
+	getwd = func() (string, error) { return wd, nil }
+	t.Cleanup(func() { getwd = oldWd })
+	path, err := exportFilePath("../we ird", "csv")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if filepath.Dir(path) != wd || !filepath.IsAbs(path) || strings.ContainsAny(filepath.Base(path), " /") {
+		t.Errorf("path = %q", path)
+	}
+	if _, err := os.Stat(filepath.Join(home, "Downloads")); err == nil {
+		t.Error("Downloads must not be created")
+	}
+}
+
+func TestExportFilePathCwdError(t *testing.T) {
+	setHome(t, t.TempDir())
+	oldWd := getwd
+	getwd = func() (string, error) { return "", errors.New("gone") }
+	t.Cleanup(func() { getwd = oldWd })
+	if _, err := exportFilePath("users", "json"); err == nil || !strings.Contains(err.Error(), "gone") {
+		t.Errorf("err = %v", err)
+	}
+}
+
+func TestExportWriteFileAtomicPrivateAndClean(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "out.json")
+	if err := writeFileAtomic(path, []byte("{}")); err != nil {
+		t.Fatal(err)
+	}
+	fi, err := os.Stat(path)
+	if err != nil || fi.Mode().Perm() != 0o600 {
+		t.Fatalf("stat %v mode %v", err, fi)
+	}
+	// A directory at the target makes rename fail: error reported, no temp left.
+	bad := filepath.Join(dir, "d")
+	if err := os.MkdirAll(filepath.Join(bad, "keep"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := writeFileAtomic(bad, []byte("x")); err == nil {
+		t.Error("expected rename error")
+	}
+	left, _ := filepath.Glob(filepath.Join(dir, ".jc-export-*"))
+	if len(left) != 0 {
+		t.Errorf("temp files left: %v", left)
+	}
+}
+
+func TestExportListToFileReportsFullPath(t *testing.T) {
+	home := t.TempDir()
+	setHome(t, home)
+	if err := os.Mkdir(filepath.Join(home, "Downloads"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	msg, err := exportListToFile([]json.RawMessage{json.RawMessage(`{"id":"1"}`)}, []string{"id"}, output.FormatJSON, "users", "json")
+	if err != nil || !strings.Contains(msg, filepath.Join(home, "Downloads")) {
+		t.Errorf("msg %q err %v", msg, err)
 	}
 }
