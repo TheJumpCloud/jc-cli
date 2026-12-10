@@ -125,6 +125,7 @@ type PasswordPolicyScreen struct {
 	flash string
 
 	width, height int
+	sized         bool // a WindowSizeMsg has arrived; height 0 is then real
 }
 
 // ppLoadedMsg carries the load result.
@@ -156,8 +157,11 @@ func (s *PasswordPolicyScreen) Title() string { return "Password Policies" }
 func (s *PasswordPolicyScreen) TextInputActive() bool { return s.stage == ppStageEditingValue }
 
 // HelpKeys puts this screen's editing keys in the status bar.
+// Confirming reports the plan prompt, which owns the next key.
+func (s *PasswordPolicyScreen) Confirming() bool { return s.stage == ppStageConfirm }
+
 func (s *PasswordPolicyScreen) HelpKeys() string {
-	if s.session == nil || s.session.Role() != "" {
+	if !writable(s.session) {
 		if len(s.groupPolicies) > 0 {
 			return "g:group policies  r:reload"
 		}
@@ -348,7 +352,7 @@ func (s *PasswordPolicyScreen) changedFields() []string {
 func (s *PasswordPolicyScreen) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	switch m := msg.(type) {
 	case tea.WindowSizeMsg:
-		s.width, s.height = m.Width, m.Height
+		s.width, s.height, s.sized = m.Width, m.Height, true
 		return s, nil
 
 	case spinner.TickMsg:
@@ -480,6 +484,9 @@ func (s *PasswordPolicyScreen) updateEdit(m tea.KeyMsg) (tea.Model, tea.Cmd) {
 		if s.cursor >= len(s.rows) {
 			return s, nil
 		}
+		if !writable(s.session) {
+			return s, writeBlockedFlash(s.session, "")
+		}
 		f := s.rows[s.cursor]
 		if f.Bool {
 			if b, ok := s.policy[f.Key].(bool); ok {
@@ -494,6 +501,9 @@ func (s *PasswordPolicyScreen) updateEdit(m tea.KeyMsg) (tea.Model, tea.Cmd) {
 			return s, textinput.Blink
 		}
 	case "ctrl+s":
+		if !writable(s.session) {
+			return s, writeBlockedFlash(s.session, "")
+		}
 		if len(s.changedFields()) == 0 {
 			s.flash = "No changes."
 			return s, nil
@@ -584,14 +594,14 @@ func (s *PasswordPolicyScreen) View() string {
 		}
 	}
 	lines = append(lines, s.groupPolicyLines()...)
-	fmt.Fprintln(&b, renderWindowed(lines, focusLine, s.height, chrome))
+	fmt.Fprintln(&b, renderWindowedSized(lines, focusLine, s.height, chrome, s.sized))
 
 	fmt.Fprintln(&b)
 	footer := "space toggle · Enter edit number · Ctrl+S save · r reload · Esc back"
 	if len(s.groupPolicies) > 0 {
 		footer = "space toggle · Enter edit number · g group policies · Ctrl+S save · r reload · Esc back"
 	}
-	if s.session == nil || s.session.Role() != "" {
+	if !writable(s.session) {
 		footer = "r reload · Esc back"
 		if len(s.groupPolicies) > 0 {
 			footer = "g group policies · " + footer

@@ -9,8 +9,6 @@ import (
 	"github.com/charmbracelet/bubbles/key"
 )
 
-var spinnerFrames = []string{"⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"}
-
 const skeletonRows = 5
 
 // Loading renders a centered loading state with elapsed time and skeleton
@@ -50,11 +48,12 @@ func (l Loading) View() string {
 	if l.Now != nil && !l.Started.IsZero() {
 		text += " " + formatElapsed(l.Now().Sub(l.Started))
 	}
-	f := l.Frame % len(spinnerFrames)
+	frames := style.Glyphs().Spinner.Frames
+	f := l.Frame % len(frames)
 	if f < 0 {
-		f += len(spinnerFrames)
+		f += len(frames)
 	}
-	body := []line{{text: spinnerFrames[f] + " " + text, st: style.Spinner}}
+	body := []line{{text: frames[f] + " " + text, st: style.Spinner}}
 	footer := actionLines(l.Width, l.Actions)
 	if len(footer) > 0 {
 		body = append(body, line{})
@@ -86,7 +85,7 @@ func skeletonRow(widths []int, w int) string {
 		if cw > w-used {
 			cw = w - used
 		}
-		sb.WriteString(strings.Repeat("░", cw))
+		sb.WriteString(strings.Repeat(style.Glyphs().Empty, cw))
 		used += cw
 	}
 	return sb.String()

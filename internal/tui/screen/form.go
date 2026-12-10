@@ -183,6 +183,17 @@ func (f *FormScreen) TextInputActive() bool {
 	return !f.submitting
 }
 
+// Confirming reports the plan prompt, which owns the next key.
+func (f *FormScreen) Confirming() bool { return f.plan != nil }
+
+// HelpKeys advertises the confirm key while the plan is up.
+func (f *FormScreen) HelpKeys() string {
+	if f.plan != nil {
+		return "y:confirm"
+	}
+	return ""
+}
+
 // SetFetcher allows injecting a custom fetcher (for tests).
 func (f *FormScreen) SetFetcher(ft *fetch.Fetcher) {
 	f.fetcher = ft
@@ -565,7 +576,7 @@ func (f *FormScreen) View() string {
 	}
 
 	sb.WriteString("\n")
-	sb.WriteString(style.Help.Render("ctrl+s: save  esc: cancel  j/k: navigate  h/l/←/→/space: toggle bool"))
+	sb.WriteString(style.Help.Render(ifWritable(f.session, "ctrl+s: save  ") + "esc: cancel  j/k: navigate  h/l/←/→/space: toggle bool"))
 	sb.WriteString("\n")
 
 	return sb.String()

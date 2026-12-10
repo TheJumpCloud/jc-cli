@@ -20,7 +20,7 @@ func TestApp_PasswordPolicy_SpaceTogglesThroughFullStack(t *testing.T) {
 	overridePasswordPolicyClient(t, srv.URL)
 
 	pp := NewPasswordPolicyScreen()
-	app := tui.NewApp(pp)
+	app := tui.NewApp(pp, mdmTestSession())
 	app.Update(tea.WindowSizeMsg{Width: 100, Height: 30})
 	app = drainApp(t, app, pp.Init()).(*tui.App)
 

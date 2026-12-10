@@ -42,4 +42,4 @@ Verified by scanning every non-test Go source under `internal/tui` (including co
 | ✓ | U+2713 | Migrates in T-7.1 | `screen/recipe_run.go`, `style/glyphs.go` |
 | ✗ | U+2717 | Migrates in T-7.1 | `screen/recipe_run.go`, `style/glyphs.go` |
 
-Spinner frames: Bubbles `spinner.Dot` (braille) / `spinner.Line` (ASCII), selected by `Glyphs().Spinner`; plain mode uses static loading text. Screens using their own spinner migrate in their owning Waves 3–5 task and T-7.1.
+Spinner frames: Bubbles `spinner.Dot` (braille) / `spinner.Line` (ASCII), selected by `Glyphs().Spinner`; `component/loading.go` takes its frames from `Glyphs().Spinner.Frames` and its skeleton blocks from `Glyphs().Empty` (ASCII in ASCII/plain mode); plain mode uses static loading text. Screens using their own spinner migrate in their owning Waves 3–5 task and T-7.1.

@@ -318,6 +318,9 @@ func (s *AppleMDMPayloadsFormScreen) handleKeyEdit(msg tea.KeyMsg) (tea.Model, t
 			return tui.ReplaceScreenMsg{Screen: NewAppleMDMPayloadsAuthoringScreen(payload)}
 		}
 	case "ctrl+s":
+		if !writable(s.writeSession) {
+			return s, writeBlockedFlash(s.writeSession, "")
+		}
 		return s.submit()
 	case "tab", "down":
 		s.advanceFocus(1)
@@ -628,8 +631,14 @@ func (s *AppleMDMPayloadsFormScreen) handleKeyPreview(msg tea.KeyMsg) (tea.Model
 	return s, cmd
 }
 
+// Confirming reports the plan preview, which owns the next key.
+func (s *AppleMDMPayloadsFormScreen) Confirming() bool { return s.stage == mdmFormStagePreview }
+
 func (s *AppleMDMPayloadsFormScreen) startCreate() (tea.Model, tea.Cmd) {
 	if !s.authorizeMDM() {
+		if !writable(s.writeSession) {
+			return s, writeBlockedFlash(s.writeSession, "")
+		}
 		return s, nil
 	}
 	s.stage = mdmFormStageCreating
@@ -898,7 +907,7 @@ func (s *AppleMDMPayloadsFormScreen) viewEdit() string {
 	}
 
 	fmt.Fprintln(&b, style.Subtitle.Render(
-		"Tab/↑↓ focus · Space toggle/cycle · Ctrl-S submit · Ctrl-E editor · Esc cancel"))
+		"Tab/↑↓ focus · Space toggle/cycle"+ifWritable(s.writeSession, " · Ctrl-S submit")+" · Ctrl-E editor · Esc cancel"))
 	return b.String()
 }
 

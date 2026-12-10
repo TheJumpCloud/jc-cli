@@ -319,6 +319,9 @@ func (s *WindowsMDMOMAURIFormScreen) handleKeyEdit(msg tea.KeyMsg) (tea.Model, t
 	case "esc":
 		return s, func() tea.Msg { return tui.PopScreenMsg{} }
 	case "ctrl+s":
+		if !writable(s.writeSession) {
+			return s, writeBlockedFlash(s.writeSession, "")
+		}
 		return s.submit()
 	case "ctrl+d":
 		return s.removeFocusedRow()
@@ -568,8 +571,14 @@ func (s *WindowsMDMOMAURIFormScreen) renderPreviewBody() string {
 	return b.String()
 }
 
+// Confirming reports the plan preview, which owns the next key.
+func (s *WindowsMDMOMAURIFormScreen) Confirming() bool { return s.stage == mdmFormStagePreview }
+
 func (s *WindowsMDMOMAURIFormScreen) startCreate() (tea.Model, tea.Cmd) {
 	if !s.authorizeMDM() {
+		if !writable(s.writeSession) {
+			return s, writeBlockedFlash(s.writeSession, "")
+		}
 		return s, nil
 	}
 	s.stage = mdmFormStageCreating
@@ -728,7 +737,7 @@ func (s *WindowsMDMOMAURIFormScreen) viewEdit() string {
 
 	fmt.Fprintln(&b)
 	fmt.Fprintln(&b, style.Subtitle.Render(
-		"Tab/↑↓ focus · Space toggle/cycle · Ctrl-D remove row · Ctrl-S submit · Esc cancel"))
+		"Tab/↑↓ focus · Space toggle/cycle · Ctrl-D remove row"+ifWritable(s.writeSession, " · Ctrl-S submit")+" · Esc cancel"))
 	return b.String()
 }
 

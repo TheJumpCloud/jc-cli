@@ -10,6 +10,16 @@ import (
 	tea "github.com/charmbracelet/bubbletea"
 )
 
+// ConfirmingScreen is implemented by screens that are showing a confirmation,
+// plan or format prompt. While it reports true the shell shows only static
+// hints, so live status and toasts never cover the prompt.
+type ConfirmingScreen interface{ Confirming() bool }
+
+func confirming(s Screen) bool {
+	c, ok := s.(ConfirmingScreen)
+	return ok && c.Confirming()
+}
+
 // App is the top-level Bubbletea model.
 type App struct {
 	nav           NavStack
@@ -311,6 +321,7 @@ func (a *App) footerView() string {
 	bar := a.statusBar
 	bar.Width = a.width
 	bar.Breadcrumbs = nil
+	bar.Confirm = confirming(a.nav.Current())
 	bar.Help = a.helpText()
 	textActive := false
 	if s, ok := a.nav.Current().(TextInputScreen); ok {
@@ -335,7 +346,9 @@ func (a *App) helpText() string {
 			base = "esc:back  " + keys + "  " + helpHint
 		}
 	}
-	if a.nav.Depth() <= 1 {
+	if confirming(a.nav.Current()) {
+		base = "esc:cancel  " + helpHint
+	} else if a.nav.Depth() <= 1 {
 		base = "q:quit  d:dashboard  b:bookmark  /:filter  enter:open  " + helpHint
 	}
 
