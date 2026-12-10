@@ -12,13 +12,15 @@ import (
 type FrameScope struct{ epoch, id uint64 }
 
 type routedMsg struct {
-	scope FrameScope
-	msg   tea.Msg
+	scope  FrameScope
+	msg    tea.Msg
+	intent bool
 }
 
 type commandGroup struct {
 	remaining    int
 	transitioned bool
+	intent       bool
 }
 type groupMsg struct {
 	group *commandGroup
@@ -87,20 +89,29 @@ func scopeCmd(scope FrameScope, cmd tea.Cmd) tea.Cmd {
 }
 
 func scopeUpdateCmd(scope FrameScope, cmd tea.Cmd) tea.Cmd {
+	return scopeUpdateIntentCmd(scope, cmd, false)
+}
+
+func scopeUpdateIntentCmd(scope FrameScope, cmd tea.Cmd, intent bool) tea.Cmd {
 	if cmd == nil {
 		return nil
 	}
 	return func() tea.Msg {
 		msg := cmd()
 		if batch, ok := msg.(tea.BatchMsg); ok {
-			g := &commandGroup{remaining: len(batch)}
+			g := &commandGroup{remaining: len(batch), intent: intent}
 			out := make(tea.BatchMsg, len(batch))
 			for i, child := range batch {
 				out[i] = groupCmd(g, scope, child)
 			}
 			return out
 		}
-		return scopeResult(scope, msg)
+		result := scopeResult(scope, msg)
+		if r, ok := result.(routedMsg); ok {
+			r.intent = intent
+			return r
+		}
+		return result
 	}
 }
 

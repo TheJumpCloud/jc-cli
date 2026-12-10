@@ -57,7 +57,8 @@ func (a *App) index(scope FrameScope) int {
 func (a *App) updateFrame(i int, msg tea.Msg) tea.Cmd {
 	updated, cmd := a.nav.frames[i].screen.Update(msg)
 	a.nav.frames[i].screen = updated.(Screen)
-	return scopeUpdateCmd(a.nav.frames[i].scope, cmd)
+	_, intent := msg.(tea.KeyMsg)
+	return scopeUpdateIntentCmd(a.nav.frames[i].scope, cmd, intent)
 }
 func (a *App) sizeCurrent() tea.Cmd {
 	if a.nav.Depth() == 0 {
@@ -114,6 +115,7 @@ func (a *App) update(msg tea.Msg, origin FrameScope) tea.Cmd {
 		before := a.index(m.scope)
 		result := scopeResult(m.scope, m.msg)
 		if routed, ok := result.(routedMsg); ok {
+			routed.intent = g.intent
 			cmd := a.update(routed, FrameScope{})
 			if before >= 0 && a.index(m.scope) < 0 {
 				g.transitioned = true
@@ -130,6 +132,12 @@ func (a *App) update(msg tea.Msg, origin FrameScope) tea.Cmd {
 		msg = m.msg
 		if a.index(origin) < 0 {
 			return nil
+		}
+		if m.intent && origin != a.currentScope() {
+			switch msg.(type) {
+			case PushScreenMsg, PopScreenMsg, ReplaceScreenMsg, FlashMsg:
+				return nil
+			}
 		}
 	}
 	if origin.id != 0 {
@@ -157,13 +165,17 @@ func (a *App) update(msg tea.Msg, origin FrameScope) tea.Cmd {
 			return tea.Quit
 		}
 		if key.Matches(m, GlobalKeyMap.Help) && !textActive {
-			if a.nav.Current() != nil && a.nav.Current().Title() == "Help" {
+			if a.nav.Depth() > 0 && a.nav.frames[a.nav.Depth()-1].help {
 				return scopeCmd(a.currentScope(), func() tea.Msg { return PopScreenMsg{} })
 			}
 			if a.NewHelpScreen != nil {
-				return scopeCmd(a.currentScope(), func() tea.Msg { return PushScreenMsg{Screen: a.NewHelpScreen()} })
+				return scopeCmd(a.currentScope(), func() tea.Msg { return helpPushMsg{screen: a.NewHelpScreen()} })
 			}
 		}
+	case helpPushMsg:
+		cmd := a.update(PushScreenMsg{Screen: m.screen}, origin)
+		a.nav.frames[a.nav.Depth()-1].help = true
+		return cmd
 	case PushScreenMsg:
 		var cover tea.Cmd
 		if c, ok := a.nav.Current().(frameCoverer); ok {
@@ -214,6 +226,7 @@ func (a *App) update(msg tea.Msg, origin FrameScope) tea.Cmd {
 		a.flashID++
 		id := a.flashID
 		a.statusBar.Flash = m.Text
+		a.statusBar.Severity = m.Severity
 		return tea.Tick(2*time.Second, func(time.Time) tea.Msg { return ClearFlashMsg{ID: id} })
 	case ClearFlashMsg:
 		if m.ID == a.flashID {

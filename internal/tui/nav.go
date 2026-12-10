@@ -1,6 +1,9 @@
 package tui
 
-import tea "github.com/charmbracelet/bubbletea"
+import (
+	"github.com/TheJumpCloud/jc-cli/internal/tui/component"
+	tea "github.com/charmbracelet/bubbletea"
+)
 
 // Screen is a navigable TUI view.
 type Screen interface {
@@ -35,6 +38,7 @@ type StandardKeysProvider interface {
 type navFrame struct {
 	screen Screen
 	scope  FrameScope
+	help   bool
 }
 
 type NavStack struct {
@@ -96,6 +100,8 @@ type TextInputScreen interface {
 
 // Navigation messages for the app to handle.
 
+type helpPushMsg struct{ screen Screen }
+
 // PushScreenMsg tells the app to push a new screen.
 type PushScreenMsg struct {
 	Screen Screen
@@ -111,7 +117,8 @@ type ReplaceScreenMsg struct {
 
 // FlashMsg shows a transient message in the status bar.
 type FlashMsg struct {
-	Text string
+	Text     string
+	Severity component.Severity
 }
 
 // ClearFlashMsg clears the flash message.

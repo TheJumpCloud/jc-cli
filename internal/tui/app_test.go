@@ -226,7 +226,7 @@ func (h *helpfulScreen) HelpKeys() string { return h.keys }
 // existed on one screen was never advertised where an operator looks for keys.
 func TestApp_HelpTextIncludesScreenKeys(t *testing.T) {
 	app := NewApp(&mockScreen{title: "Home"})
-	app.nav.Push(&helpfulScreen{mockScreen: mockScreen{title: "Templates"}, keys: "n:new workflow"})
+	app.mount(&helpfulScreen{mockScreen: mockScreen{title: "Templates"}, keys: "n:new workflow"})
 
 	got := app.helpText()
 	if !strings.Contains(got, "n:new workflow") {
@@ -246,11 +246,11 @@ func TestApp_HelpTextIncludesScreenKeys(t *testing.T) {
 // A screen that contributes nothing must not alter the bar.
 func TestApp_HelpTextUnchangedWithoutScreenKeys(t *testing.T) {
 	app := NewApp(&mockScreen{title: "Home"})
-	app.nav.Push(&mockScreen{title: "Plain"})
+	app.mount(&mockScreen{title: "Plain"})
 	plain := app.helpText()
 
 	app2 := NewApp(&mockScreen{title: "Home"})
-	app2.nav.Push(&helpfulScreen{mockScreen: mockScreen{title: "Empty"}, keys: ""})
+	app2.mount(&helpfulScreen{mockScreen: mockScreen{title: "Empty"}, keys: ""})
 	if got := app2.helpText(); got != plain {
 		t.Errorf("an empty HelpKeys must not change the bar:\n  got  %q\n  want %q", got, plain)
 	}
