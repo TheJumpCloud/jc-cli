@@ -2,6 +2,7 @@ package component
 
 import (
 	"strings"
+	"unicode"
 
 	"github.com/charmbracelet/lipgloss"
 	"github.com/charmbracelet/x/ansi"
@@ -16,7 +17,16 @@ type Header struct {
 	Width                                 int
 }
 
-func singleLine(s string) string { return strings.Join(strings.Fields(s), " ") }
+func singleLine(s string) string {
+	s = ansi.Strip(s)
+	s = strings.Map(func(r rune) rune {
+		if unicode.IsControl(r) {
+			return ' '
+		}
+		return r
+	}, s)
+	return strings.Join(strings.Fields(s), " ")
+}
 
 // View renders one bounded line. Identity takes priority over breadcrumbs.
 func (h Header) View() string {

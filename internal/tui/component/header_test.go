@@ -27,6 +27,13 @@ func TestHeaderIdentityAndBounds(t *testing.T) {
 	}
 }
 
+func TestHeaderSanitizesTerminalControls(t *testing.T) {
+	h := Header{Profile: "\x1b[31mprod\x1b[0m\x07", Width: 80}
+	if strings.ContainsAny(h.View(), "\x1b\x07") {
+		t.Fatalf("unsafe header: %q", h.View())
+	}
+}
+
 func TestHeaderShortensBreadcrumbFromLeft(t *testing.T) {
 	h := Header{Profile: "p", OrgName: "o", Region: "eu", Breadcrumbs: []string{"Home", "Long category", "Users", "jdoe"}, Width: 35}
 	v := h.View()
