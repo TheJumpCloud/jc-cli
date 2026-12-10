@@ -24,6 +24,7 @@ Navigate resources with keyboard shortcuts:
   Esc             Go back
   q               Quit`,
 		RunE: func(cmd *cobra.Command, args []string) error {
+			configureTUIAppearance()
 			session := newTUISession()
 			entries := tui.BuildRegistry()
 			home := screen.NewHomeScreen(entries)
