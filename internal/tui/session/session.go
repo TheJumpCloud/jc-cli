@@ -6,6 +6,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/url"
+	"strconv"
 	"strings"
 	"sync"
 
@@ -54,44 +56,81 @@ type Consumer interface{ SetSession(*Session) }
 // Action describes a reviewed operation. Plan is the exact execution payload,
 // not the redacted preview. Argv contains canonical command path components only.
 type Action struct {
-	Argv    []string
-	Targets []string
-	Plan    []byte
-	Preview string
+	Argv      []string
+	Targets   []string
+	Plan      []byte
+	Preview   string
+	sensitive []string
 }
 
 // NewAction snapshots the execution payload and derives its redacted preview.
-func NewAction(argv, targets []string, plan []byte) Action {
-	a := Action{Argv: append([]string(nil), argv...), Targets: append([]string(nil), targets...), Plan: append([]byte(nil), plan...)}
+// Sensitive paths use dot-separated JSON keys and * for any array index.
+func NewAction(argv, targets []string, plan []byte, sensitive ...string) Action {
+	a := Action{Argv: append([]string(nil), argv...), Targets: append([]string(nil), targets...), Plan: append([]byte(nil), plan...), sensitive: append([]string(nil), sensitive...)}
 	sum := sha256.Sum256(plan)
 	fields := "[opaque plan hidden]"
-	var value any
-	if json.Unmarshal(plan, &value) == nil {
-		if _, ok := value.(map[string]any); ok {
-			if b, err := json.MarshalIndent(redact(value), "", "  "); err == nil {
-				fields = string(b)
-			}
-		}
+	if b, err := json.MarshalIndent(RedactPlan(plan, sensitive...), "", "  "); err == nil {
+		fields = string(b)
 	}
-	a.Preview = fmt.Sprintf("Command: %s\nTargets: %s\nFields: %s\nSHA-256: %x", strings.Join(argv, " "), strings.Join(targets, ", "), fields, sum)
+	a.Preview = fmt.Sprintf("Command: %s\nTargets: %s\nFields: %s\nSHA-256: %x", strings.Join(SanitizeArgv(argv), " "), strings.Join(SanitizeArgv(targets), ", "), fields, sum)
 	return a
 }
 
-func redact(value any) any {
+// RedactPlan returns a display-only JSON value. Invalid or scalar plans are hidden.
+// Paths are case-insensitive, dot-separated, and may use * for array indices.
+func RedactPlan(plan []byte, sensitive ...string) any {
+	var value any
+	if json.Unmarshal(plan, &value) != nil {
+		return "[opaque plan hidden]"
+	}
+	switch value.(type) {
+	case map[string]any, []any:
+		return redact(value, nil, sensitive)
+	default:
+		return "[opaque plan hidden]"
+	}
+}
+
+func sensitivePath(path []string, sensitive []string) bool {
+	for _, candidate := range sensitive {
+		parts := strings.Split(candidate, ".")
+		if len(parts) != len(path) {
+			continue
+		}
+		match := true
+		for i := range parts {
+			if parts[i] != "*" && !strings.EqualFold(parts[i], path[i]) {
+				match = false
+				break
+			}
+		}
+		if match {
+			return true
+		}
+	}
+	return false
+}
+
+func redact(value any, path, sensitive []string) any {
+	if sensitivePath(path, sensitive) {
+		return "[redacted]"
+	}
 	switch v := value.(type) {
 	case map[string]any:
 		out := make(map[string]any, len(v))
 		sensitiveValue := false
-		for _, field := range []string{"name", "key", "configFieldID"} {
-			if label, ok := v[field].(string); ok && secretKey(label) {
+		for _, field := range []string{"name", "key", "uri", "configFieldID"} {
+			if label, ok := v[field].(string); ok && (secretKey(label) || field == "configFieldID") {
 				sensitiveValue = true
 			}
 		}
+		_, rowHasValue := v["value"]
 		for k, item := range v {
-			if secretKey(k) || (strings.EqualFold(k, "value") && sensitiveValue) {
+			child := append(append([]string(nil), path...), k)
+			if (secretKey(k) && !(rowHasValue && strings.EqualFold(k, "key"))) || strings.EqualFold(k, "command") || strings.EqualFold(k, "payload") || (strings.EqualFold(k, "value") && sensitiveValue) {
 				out[k] = "[redacted]"
 			} else {
-				out[k] = redact(item)
+				out[k] = redact(item, child, sensitive)
 			}
 		}
 		return out
@@ -100,15 +139,13 @@ func redact(value any) any {
 		for i, item := range v {
 			switch item.(type) {
 			case map[string]any, []any:
-				out[i] = redact(item)
+				out[i] = redact(item, append(append([]string(nil), path...), strconv.Itoa(i)), sensitive)
 			default:
-				// Unlabelled array elements may be credentials or command arguments.
 				out[i] = "[hidden]"
 			}
 		}
 		return out
 	case string:
-		// Embedded profiles cannot be safely inspected using JSON field names.
 		if strings.Contains(v, "<") || strings.Contains(v, "-----BEGIN ") {
 			return "[embedded content hidden]"
 		}
@@ -116,21 +153,83 @@ func redact(value any) any {
 		if json.Unmarshal([]byte(v), &nested) == nil {
 			switch nested.(type) {
 			case map[string]any, []any:
-				return redact(nested)
+				return redact(nested, path, sensitive)
 			}
 		}
+		return sanitizeURL(v)
 	}
 	return value
 }
 
 func secretKey(key string) bool {
 	lower := strings.ToLower(key)
-	for _, word := range []string{"password", "secret", "token", "apikey", "api_key", "key", "credential", "private", "certificate"} {
+	for _, word := range []string{"password", "passphrase", "passcode", "passwd", "secret", "token", "apikey", "api_key", "key", "credential", "private", "certificate", "psk", "pwd", "pin", "otp", "auth", "salt", "hash", "recovery", "wpa", "webhook", "bearer"} {
 		if strings.Contains(lower, word) {
 			return true
 		}
 	}
-	return false
+	return lower == "pw" || lower == "p"
+}
+
+func sanitizeURL(s string) string {
+	u, err := url.Parse(s)
+	if err != nil {
+		if strings.Contains(s, "://") {
+			return "[URL hidden]"
+		}
+		return s
+	}
+	if u.Scheme == "" || u.Host == "" {
+		return s
+	}
+	if u.User != nil {
+		u.User = url.User("redacted")
+	}
+	q := u.Query()
+	for k := range q {
+		if secretKey(k) {
+			q.Set(k, "[redacted]")
+		}
+	}
+	u.RawQuery = q.Encode()
+	return u.String()
+}
+
+// SanitizeArgv returns a display-only copy; never use it for execution.
+func SanitizeArgv(argv []string) []string {
+	out := make([]string, len(argv))
+	hideNext := false
+	for i, arg := range argv {
+		if hideNext {
+			out[i] = "[redacted]"
+			hideNext = false
+			continue
+		}
+		if strings.ContainsAny(arg, " \t\r\n") {
+			out[i] = "[argument hidden]"
+			continue
+		}
+		if strings.Contains(arg, "://") && !strings.HasPrefix(arg, "-") {
+			out[i] = sanitizeURL(arg)
+			continue
+		}
+		key, _, hasValue := strings.Cut(arg, "=")
+		if secretKey(strings.TrimLeft(key, "-")) {
+			if hasValue {
+				out[i] = key + "=[redacted]"
+			} else if strings.HasPrefix(arg, "-") {
+				out[i] = arg
+				hideNext = true
+			} else {
+				out[i] = "[redacted]"
+			}
+		} else if hasValue {
+			out[i] = key + "=" + sanitizeURL(strings.TrimPrefix(arg, key+"="))
+		} else {
+			out[i] = sanitizeURL(arg)
+		}
+	}
+	return out
 }
 
 // Check denies unknown actions and refuses tenant writes without a classified session.
