@@ -48,10 +48,19 @@ func TestRecipeRunConfirmationAndPolicy(t *testing.T) {
 }
 
 func TestRecipePlanHidesStepSecrets(t *testing.T) {
-	r := &recipe.Recipe{Name: "safe", Steps: []recipe.Step{{Name: "password-secret", Command: "users create --password password-secret"}}}
+	r := &recipe.Recipe{Name: "safe", Steps: []recipe.Step{{Name: "make-user", Command: "users create bob --password hunter2 --apikey=k3y --email b@x"}}}
 	s := NewRecipeRunScreen(r, nil, true)
 	s.Init()
-	if strings.Contains(s.View(), "password-secret") {
-		t.Fatal("plan exposed secret")
+	v := s.View()
+	for _, secret := range []string{"hunter2", "k3y"} {
+		if strings.Contains(v, secret) {
+			t.Fatalf("plan exposed %q:\n%s", secret, v)
+		}
+	}
+	// F3: the user can see which step and which target they are confirming.
+	for _, want := range []string{"make-user", "users create bob", "--password [redacted]", "--apikey=[redacted]", "--email b@x"} {
+		if !strings.Contains(v, want) {
+			t.Fatalf("plan missing %q:\n%s", want, v)
+		}
 	}
 }

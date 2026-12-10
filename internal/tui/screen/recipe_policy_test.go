@@ -78,7 +78,20 @@ func TestRecipeRunFlagPolicyEndToEnd(t *testing.T) {
 		s := NewRecipeRunScreen(&recipe.Recipe{Name: "t", Steps: []recipe.Step{{Name: "s", Command: tc.cmd}}}, nil, false)
 		s.SetSession(recipePolicySession(""))
 		s.Init()
+		if tc.want == 0 { // refused upfront: nothing may start
+			if !strings.Contains(s.err, "--org") || !s.done {
+				t.Fatalf("%q: not refused at Init: err=%q", tc.cmd, s.err)
+			}
+		}
 		s.Update(tea.KeyMsg{Type: tea.KeyEnter})
+		if s.pipeReader == nil {
+			s.Dispose()
+			RecipeDispatcher = orig
+			if tc.want != 0 {
+				t.Fatalf("%q: did not start", tc.cmd)
+			}
+			continue
+		}
 		for { // drain progress so the executor can finish
 			if _, err := s.pipeReader.ReadString('\n'); err != nil {
 				break
