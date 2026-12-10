@@ -57,6 +57,7 @@ type InsightsClientFactory func() (*api.InsightsClient, error)
 
 // Fetcher handles async data fetching for the TUI.
 type Fetcher struct {
+	identity    Identity
 	Cache       *Cache
 	NewV1Client V1ClientFactory
 	NewV2Client V2ClientFactory
@@ -73,6 +74,24 @@ func NewFetcher() *Fetcher {
 	}
 }
 
+// NewFetcherFor binds a fetcher to an immutable effective session identity.
+func NewFetcherFor(identity Identity) *Fetcher {
+	f := NewFetcher()
+	f.identity = identity
+	return f
+}
+
+// Identity returns the effective identity bound to this fetcher.
+func (f *Fetcher) Identity() Identity { return f.identity }
+
+func (f *Fetcher) legacyKey(key string) string {
+	if f.identity == (Identity{}) {
+		return key
+	}
+	b, _ := json.Marshal(f.identity)
+	return fmt.Sprintf("identity:%x:%s", b, key)
+}
+
 // CountResultMsg is sent when a count-only fetch completes.
 type CountResultMsg struct {
 	ResourceKey string
@@ -81,6 +100,7 @@ type CountResultMsg struct {
 	Err         error
 }
 
+// TODO: Add filtered counts only after the endpoint's filtered totalCount contract is verified.
 // FetchV1Count fetches only the total count for a V1 resource using a minimal
 // request (limit=1). V1 responses include totalCount in the body regardless
 // of the limit, so we get an accurate count without loading all records.
@@ -110,7 +130,7 @@ func (f *Fetcher) FetchV1Count(resourceKey, endpoint string, gen int64) tea.Cmd 
 // FetchV1List fetches a V1 list as a tea.Cmd.
 func (f *Fetcher) FetchV1List(resourceKey, endpoint string, opts api.ListOptions, gen int64) tea.Cmd {
 	return func() tea.Msg {
-		cacheKey := fmt.Sprintf("v1:%s:%s:%v", resourceKey, endpoint, opts)
+		cacheKey := f.legacyKey(fmt.Sprintf("v1:%s:%s:%v", resourceKey, endpoint, opts))
 
 		if data, ok := f.Cache.Get(cacheKey); ok {
 			return ListResultMsg{
@@ -149,7 +169,7 @@ func (f *Fetcher) FetchV1List(resourceKey, endpoint string, opts api.ListOptions
 // multi-field search. Only users and devices have these endpoints.
 func (f *Fetcher) FetchV1Search(resourceKey, searchEndpoint, term string, fields []string, sort string, filters []filter.Expression, gen int64) tea.Cmd {
 	return func() tea.Msg {
-		cacheKey := fmt.Sprintf("v1search:%s:%s:%s:%s:%v", resourceKey, searchEndpoint, term, sort, filters)
+		cacheKey := f.legacyKey(fmt.Sprintf("v1search:%s:%s:%s:%s:%v:%v", resourceKey, searchEndpoint, term, sort, fields, filters))
 
 		if data, ok := f.Cache.Get(cacheKey); ok {
 			return ListResultMsg{
@@ -197,7 +217,7 @@ func (f *Fetcher) FetchV1Search(resourceKey, searchEndpoint, term string, fields
 // FetchV2List fetches a V2 list as a tea.Cmd.
 func (f *Fetcher) FetchV2List(resourceKey, endpoint string, opts api.V2ListOptions, gen int64) tea.Cmd {
 	return func() tea.Msg {
-		cacheKey := fmt.Sprintf("v2:%s:%s:%v", resourceKey, endpoint, opts)
+		cacheKey := f.legacyKey(fmt.Sprintf("v2:%s:%s:%v", resourceKey, endpoint, opts))
 
 		if data, ok := f.Cache.Get(cacheKey); ok {
 			return ListResultMsg{
@@ -646,7 +666,7 @@ type CustomListFunc func(ctx context.Context, c *api.V2Client) ([]json.RawMessag
 func (f *Fetcher) FetchCustomList(resourceKey string, fn CustomListFunc,
 	match func([]json.RawMessage) []json.RawMessage, gen int64) tea.Cmd {
 	return func() tea.Msg {
-		cacheKey := "custom:" + resourceKey + ":"
+		cacheKey := f.legacyKey("custom:" + resourceKey + ":")
 		data, ok := f.Cache.Get(cacheKey)
 		total := len(data)
 		if !ok {
@@ -675,7 +695,7 @@ func (f *Fetcher) FetchCustomList(resourceKey string, fn CustomListFunc,
 func (f *Fetcher) FetchCustomDetail(resourceKey string, fn CustomListFunc, idOf func(json.RawMessage) string,
 	id string, gen int64) tea.Cmd {
 	return func() tea.Msg {
-		rows, ok := f.Cache.Get("custom:" + resourceKey + ":")
+		rows, ok := f.Cache.Get(f.legacyKey("custom:" + resourceKey + ":"))
 		if !ok {
 			client, err := f.NewV2Client()
 			if err != nil {

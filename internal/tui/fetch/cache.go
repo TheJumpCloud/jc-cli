@@ -23,11 +23,14 @@ func (e *CacheEntry) IsExpired() bool {
 type Cache struct {
 	mu      sync.RWMutex
 	entries map[string]*CacheEntry
+	pages   map[PageKey]PageEntry
+	latest  map[PageKey]int64
+	epoch   uint64
 }
 
 // NewCache creates an empty cache.
 func NewCache() *Cache {
-	return &Cache{entries: make(map[string]*CacheEntry)}
+	return &Cache{entries: make(map[string]*CacheEntry), pages: make(map[PageKey]PageEntry)}
 }
 
 // Get retrieves a cached entry if it exists and hasn't expired.
@@ -38,7 +41,7 @@ func (c *Cache) Get(key string) ([]json.RawMessage, bool) {
 	if !ok || entry.IsExpired() {
 		return nil, false
 	}
-	return entry.Data, true
+	return copyRows(entry.Data), true
 }
 
 // Set stores data in the cache with the given TTL.
@@ -46,7 +49,7 @@ func (c *Cache) Set(key string, data []json.RawMessage, ttl time.Duration) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.entries[key] = &CacheEntry{
-		Data:      data,
+		Data:      copyRows(data),
 		FetchedAt: time.Now(),
 		TTL:       ttl,
 	}
@@ -56,6 +59,7 @@ func (c *Cache) Set(key string, data []json.RawMessage, ttl time.Duration) {
 func (c *Cache) Invalidate(key string) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	c.epoch++
 	delete(c.entries, key)
 }
 
@@ -65,6 +69,12 @@ func (c *Cache) Invalidate(key string) {
 func (c *Cache) InvalidateResource(resourceKey string) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	c.epoch++
+	for key := range c.pages {
+		if key.Resource == resourceKey || key.Kind == "association" || key.Resource == "dashboard" {
+			delete(c.pages, key)
+		}
+	}
 	needle := ":" + resourceKey + ":"
 	for k := range c.entries {
 		if strings.Contains(k, needle) {
@@ -77,5 +87,8 @@ func (c *Cache) InvalidateResource(resourceKey string) {
 func (c *Cache) Clear() {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	c.epoch++
 	c.entries = make(map[string]*CacheEntry)
+	c.pages = make(map[PageKey]PageEntry)
+	c.latest = nil
 }
