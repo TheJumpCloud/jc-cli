@@ -2,7 +2,6 @@ package screen
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"strings"
 	"time"
@@ -38,6 +37,7 @@ const (
 type BundleApplyScreen struct {
 	session       *session.Session
 	action        session.Action
+	reviewed      string // plan digest shown to the user
 	authorization *session.Authorization
 	bundle        *bundle.Bundle
 	stage         bundleApplyStage
@@ -140,22 +140,50 @@ func (s *BundleApplyScreen) planCmd(group string) tea.Cmd {
 
 func (s *BundleApplyScreen) SetSession(v *session.Session) { s.session = v; s.authorization = nil }
 
-func (s *BundleApplyScreen) planAction() (session.Action, error) {
-	plan, err := json.Marshal(s.plan)
-	return session.NewAction([]string{"jc", "bundle", "apply"}, []string{s.bundle.Name}, plan), err
+// planAction binds the authorization to the plan's exact canonical bytes
+// (every policy body, group and target), not to a summary of it.
+func planAction(b *bundle.Bundle, p *bundle.ApplyPlan) (session.Action, string, error) {
+	raw, digest, err := p.Canonical()
+	if err != nil {
+		return session.Action{}, "", err
+	}
+	a := session.NewAction([]string{"jc", "bundle", "apply"}, []string{b.Name}, raw)
+	// Apple policy bodies carry the whole mobileconfig as one base64 string
+	// (Wi-Fi passwords, certificates), which a key-based redactor cannot see
+	// into. The preview is therefore built from the step summaries only and
+	// never from the bodies; the digest still binds authorization to them.
+	var pv strings.Builder
+	for _, st := range p.Steps {
+		fmt.Fprintf(&pv, "%s %s - %s\n", st.Kind, st.Name, st.Detail)
+	}
+	fmt.Fprintf(&pv, "Policy bodies are not shown (SHA-256 %s)", digest)
+	a.Preview = pv.String()
+	return a, digest, nil
 }
 
+// executeCmd consumes the single-use authorization against the plan as it
+// is now, then runs it pinned to the digest that was reviewed; a plan that
+// changed in between is refused by Consume or by ExecuteReviewed.
 func (s *BundleApplyScreen) executeCmd() tea.Cmd {
-	action, _ := s.planAction()
 	authorization, currentSession := s.authorization, s.session
+	plan, b, reviewed := s.plan, s.bundle, s.reviewed
 	s.authorization = nil
 	return func() tea.Msg {
+		action, _, err := planAction(b, plan)
+		if err != nil {
+			return bundleApplyDoneMsg{err: err}
+		}
 		if err := authorization.Consume(currentSession, action); err != nil {
 			return bundleApplyDoneMsg{err: err}
 		}
-		// shortcut: ApplyPlan hides the actual policy bodies, so its serialized
-		// summary cannot authorize execution; enable when bundle exposes them.
-		return bundleApplyDoneMsg{err: fmt.Errorf("bundle apply blocked: exact policy bodies are unavailable for authorization")}
+		client, err := newV2ClientForBundles()
+		if err != nil {
+			return bundleApplyDoneMsg{err: fmt.Errorf("building v2 client: %w", err)}
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
+		defer cancel()
+		res, err := plan.ExecuteReviewed(ctx, client, reviewed)
+		return bundleApplyDoneMsg{result: res, err: err}
 	}
 }
 
@@ -180,7 +208,7 @@ func (s *BundleApplyScreen) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return s, nil
 		}
 		s.plan = m.plan
-		action, err := s.planAction()
+		action, digest, err := planAction(s.bundle, s.plan)
 		if err == nil {
 			err = s.session.Check(action)
 		}
@@ -189,7 +217,7 @@ func (s *BundleApplyScreen) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			s.err = fmt.Sprintf("Profile %q blocked write: %v", workflowProfile(s.session), err)
 			return s, nil
 		}
-		s.action = action
+		s.action, s.reviewed = action, digest
 		s.stage = bundleApplyStagePlan
 		return s, nil
 

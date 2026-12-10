@@ -14,6 +14,7 @@ import (
 	"github.com/TheJumpCloud/jc-cli/internal/api"
 	"github.com/TheJumpCloud/jc-cli/internal/bundle"
 	"github.com/TheJumpCloud/jc-cli/internal/tui"
+	"github.com/TheJumpCloud/jc-cli/internal/tui/session"
 )
 
 // isolateBundlesDirScreen keeps the developer's real user-bundles dir
@@ -189,6 +190,7 @@ func TestBundleApplyScreen_PlanThenExecute(t *testing.T) {
 	overrideBundlesClient(t, srv.URL)
 
 	s := NewBundleApplyScreen(testTUIBundle(t))
+	s.SetSession(workflowTestSession())
 	s.Update(tea.WindowSizeMsg{Width: 120, Height: 40})
 
 	// Stage 1: skip the device group (empty input), Enter → plan.
@@ -221,6 +223,82 @@ func TestBundleApplyScreen_PlanThenExecute(t *testing.T) {
 	if !strings.Contains(s.View(), "2 objects created") {
 		t.Errorf("done view wrong:\n%s", s.View())
 	}
+	// A second confirm after completion must not apply again.
+	_, cmd = s.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'y'}})
+	runCmd(t, s, cmd)
+	if len(mutations) != 3 {
+		t.Errorf("apply ran more than once: %v", mutations)
+	}
+}
+
+// Changing the reviewed plan between review and confirm must not write.
+func TestBundleApplyScreen_PlanChangedAfterReviewRefused(t *testing.T) {
+	isolateBundlesDirScreen(t)
+	var mutations []string
+	srv := startBundleTUITenant(t, &mutations)
+	overrideBundlesClient(t, srv.URL)
+
+	s := NewBundleApplyScreen(testTUIBundle(t))
+	s.SetSession(workflowTestSession())
+	_, cmd := s.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	runCmd(t, s, cmd)
+	if s.stage != bundleApplyStagePlan {
+		t.Fatalf("stage = %v (%s)", s.stage, s.err)
+	}
+	s.plan.PolicyGroupName = "swapped after review"
+	_, cmd = s.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'y'}})
+	runCmd(t, s, cmd)
+	if len(mutations) != 0 || s.err == "" {
+		t.Fatalf("changed plan executed: mutations=%v err=%q", mutations, s.err)
+	}
+}
+
+func TestBundleApplyScreen_ReadOnlyNeverExecutes(t *testing.T) {
+	isolateBundlesDirScreen(t)
+	var mutations []string
+	srv := startBundleTUITenant(t, &mutations)
+	overrideBundlesClient(t, srv.URL)
+
+	s := NewBundleApplyScreen(testTUIBundle(t))
+	s.SetSession(session.New(session.Options{Profile: "reader", Role: "read_only",
+		Lookup: func(string) (string, bool) { return "mutating", true }}))
+	_, cmd := s.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	runCmd(t, s, cmd)
+	_, cmd = s.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'y'}})
+	runCmd(t, s, cmd)
+	if len(mutations) != 0 || s.stage != bundleApplyStageDone || s.err == "" {
+		t.Fatalf("read_only: mutations=%v stage=%v err=%q", mutations, s.stage, s.err)
+	}
+}
+
+// The authorized action's preview is built from step summaries; policy
+// body values (which may hold secrets, or an opaque encoded profile that
+// a key-based redactor cannot inspect) never reach it, while the
+// authorized plan bytes still bind them.
+func TestBundleApplyScreen_PreviewOmitsBodyValues(t *testing.T) {
+	isolateBundlesDirScreen(t)
+	var mutations []string
+	srv := startBundleTUITenant(t, &mutations)
+	overrideBundlesClient(t, srv.URL)
+
+	b := testTUIBundle(t)
+	b.Policies[0].Settings[0].Format, b.Policies[0].Settings[0].Value = "string", "hunter2-S3CRET"
+	s := NewBundleApplyScreen(b)
+	s.SetSession(workflowTestSession())
+	_, cmd := s.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	runCmd(t, s, cmd)
+	if s.stage != bundleApplyStagePlan {
+		t.Fatalf("stage = %v (%s)", s.stage, s.err)
+	}
+	if strings.Contains(s.action.Preview, "hunter2") || strings.Contains(s.View(), "hunter2") {
+		t.Errorf("body value leaked into preview/view:\n%s", s.action.Preview)
+	}
+	if !strings.Contains(string(s.action.Plan), "hunter2-S3CRET") {
+		t.Error("authorized plan bytes must carry the exact bodies")
+	}
+	if !strings.Contains(s.action.Preview, "tui-test/Camera off") {
+		t.Errorf("preview lacks step summary:\n%s", s.action.Preview)
+	}
 }
 
 func TestBundleApplyScreen_EscCancelsAtPlan(t *testing.T) {
@@ -230,6 +308,7 @@ func TestBundleApplyScreen_EscCancelsAtPlan(t *testing.T) {
 	overrideBundlesClient(t, srv.URL)
 
 	s := NewBundleApplyScreen(testTUIBundle(t))
+	s.SetSession(workflowTestSession())
 	_, cmd := s.Update(tea.KeyMsg{Type: tea.KeyEnter})
 	runCmd(t, s, cmd)
 	if s.stage != bundleApplyStagePlan {
