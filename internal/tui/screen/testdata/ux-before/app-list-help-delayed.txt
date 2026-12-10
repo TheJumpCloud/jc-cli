@@ -3,7 +3,7 @@
 
 ## 80x24 profile=ascii
 ### 1 list pushed; fetch ran, result held
-frame: lines 6/24 | widest 80/80 | held-completions 2 | pending-cmds 0
+frame: lines 6/24 | widest 80/80 | held-completions 1 | pending-cmds 0
 --- view ---
 Users
 ⣾  Loading...
@@ -14,18 +14,7 @@ fields  r:refresh  ?:help
 --- end ---
 
 ### 2 help opened on top (result still held)
-frame: lines 6/24 | widest 80/80 | held-completions 3 | pending-cmds 0
---- view ---
-Users
-⣾  Loading...
-
-────────────────────────────────────────────────────────────────────────────────
-Home > Users n:new  ·  esc:back  /:filter  s:sort  c:copy id  e:export  a:all
-fields  r:refresh  ?:help
---- end ---
-
-### 3 list result delivered while help is the top screen
-frame: lines 72/24 | widest 80/80 | held-completions 0 | pending-cmds 1
+frame: lines 72/24 | widest 80/80 | held-completions 1 | pending-cmds 0
 --- view ---
 Keyboard Shortcuts
 
@@ -101,7 +90,84 @@ Search
 Home > Users > Help                                             esc:back  ?:help
 --- end ---
 
-### 4 back on the list: the result went to help and was dropped
+### 3 list result delivered while help is the top screen
+frame: lines 72/24 | widest 80/80 | held-completions 0 | pending-cmds 0
+--- view ---
+Keyboard Shortcuts
+
+
+Global
+──────
+  q  Quit
+  ?  Toggle help
+  esc  Go back
+
+Navigation
+──────────
+  j / k  Move down / up
+  g / G  Jump to top / bottom
+  enter  Open selected item
+
+Home Screen
+───────────
+  d  Open dashboard
+  b  Toggle bookmark
+  /  Filter resources
+
+List Screen
+───────────
+  /  Filter or search
+  s  Cycle sort field
+  S  Toggle sort direction
+  r  Refresh data
+  a  Toggle all fields
+  c  Copy ID to clipboard
+  e  Export data
+  n  Create new resource
+
+Detail Screen
+─────────────
+  tab  Switch to associations
+  h / l  Previous / next target type
+  a  Toggle all fields
+  r  Refresh data
+  c  Copy ID to clipboard
+  e  Export data
+  d  Delete resource
+  E  Edit resource
+
+Form (Create / Edit)
+────────────────────
+  j / k  Navigate fields
+  h / l / ← / → / space  Toggle boolean
+  ctrl+s  Save
+  esc  Cancel
+
+Event Detail
+────────────
+  c  Copy event JSON
+  e  Export event
+  x  AI explanation
+  j / k  Scroll
+
+Filter Syntax
+─────────────
+  field:op:value  Filter expression
+  eq, ne  Equal, not equal
+  gt, lt  Greater than, less than
+  gte, lte  Greater or equal, less or equal
+
+Search
+──────
+  ~term  Text search across fields
+
+  Press ? or Esc to close
+
+────────────────────────────────────────────────────────────────────────────────
+Home > Users > Help                                             esc:back  ?:help
+--- end ---
+
+### 4 back on the list: the covered list received its rows (UX-01 fixed)
 frame: lines 23/24 | widest 80/80 | held-completions 0 | pending-cmds 0
 --- view ---
 Users (40 items)
@@ -129,7 +195,7 @@ Home > Users n:new  ·  esc:back  /:filter  s:sort  c:copy id  e:export  a:all
 fields  r:refresh  ?:help
 --- end ---
 
-### 5 manual refresh (r) is the only way out
+### 5 manual refresh (r) still works
 frame: lines 23/24 | widest 80/80 | held-completions 0 | pending-cmds 0
 --- view ---
 Users (40 items)
@@ -159,7 +225,7 @@ fields  r:refresh  ?:help
 
 ## 100x30 profile=ascii
 ### 1 list pushed; fetch ran, result held
-frame: lines 6/30 | widest 100/100 | held-completions 2 | pending-cmds 0
+frame: lines 6/30 | widest 100/100 | held-completions 1 | pending-cmds 0
 --- view ---
 Users
 ⣾  Loading...
@@ -170,18 +236,7 @@ Home > Users n:new  ·  esc:back  /:filter  s:sort  c:copy id  e:export  a:all f
 --- end ---
 
 ### 2 help opened on top (result still held)
-frame: lines 6/30 | widest 100/100 | held-completions 3 | pending-cmds 0
---- view ---
-Users
-⣾  Loading...
-
-────────────────────────────────────────────────────────────────────────────────────────────────────
-Home > Users n:new  ·  esc:back  /:filter  s:sort  c:copy id  e:export  a:all fields  r:refresh
-?:help
---- end ---
-
-### 3 list result delivered while help is the top screen
-frame: lines 72/30 | widest 100/100 | held-completions 0 | pending-cmds 1
+frame: lines 72/30 | widest 100/100 | held-completions 1 | pending-cmds 0
 --- view ---
 Keyboard Shortcuts
 
@@ -257,7 +312,84 @@ Search
 Home > Users > Help                                                                 esc:back  ?:help
 --- end ---
 
-### 4 back on the list: the result went to help and was dropped
+### 3 list result delivered while help is the top screen
+frame: lines 72/30 | widest 100/100 | held-completions 0 | pending-cmds 0
+--- view ---
+Keyboard Shortcuts
+
+
+Global
+──────
+  q  Quit
+  ?  Toggle help
+  esc  Go back
+
+Navigation
+──────────
+  j / k  Move down / up
+  g / G  Jump to top / bottom
+  enter  Open selected item
+
+Home Screen
+───────────
+  d  Open dashboard
+  b  Toggle bookmark
+  /  Filter resources
+
+List Screen
+───────────
+  /  Filter or search
+  s  Cycle sort field
+  S  Toggle sort direction
+  r  Refresh data
+  a  Toggle all fields
+  c  Copy ID to clipboard
+  e  Export data
+  n  Create new resource
+
+Detail Screen
+─────────────
+  tab  Switch to associations
+  h / l  Previous / next target type
+  a  Toggle all fields
+  r  Refresh data
+  c  Copy ID to clipboard
+  e  Export data
+  d  Delete resource
+  E  Edit resource
+
+Form (Create / Edit)
+────────────────────
+  j / k  Navigate fields
+  h / l / ← / → / space  Toggle boolean
+  ctrl+s  Save
+  esc  Cancel
+
+Event Detail
+────────────
+  c  Copy event JSON
+  e  Export event
+  x  AI explanation
+  j / k  Scroll
+
+Filter Syntax
+─────────────
+  field:op:value  Filter expression
+  eq, ne  Equal, not equal
+  gt, lt  Greater than, less than
+  gte, lte  Greater or equal, less or equal
+
+Search
+──────
+  ~term  Text search across fields
+
+  Press ? or Esc to close
+
+────────────────────────────────────────────────────────────────────────────────────────────────────
+Home > Users > Help                                                                 esc:back  ?:help
+--- end ---
+
+### 4 back on the list: the covered list received its rows (UX-01 fixed)
 frame: lines 29/30 | widest 100/100 | held-completions 0 | pending-cmds 0
 --- view ---
 Users (40 items)
@@ -291,7 +423,7 @@ Home > Users n:new  ·  esc:back  /:filter  s:sort  c:copy id  e:export  a:all f
 ?:help
 --- end ---
 
-### 5 manual refresh (r) is the only way out
+### 5 manual refresh (r) still works
 frame: lines 29/30 | widest 100/100 | held-completions 0 | pending-cmds 0
 --- view ---
 Users (40 items)
@@ -327,7 +459,7 @@ Home > Users n:new  ·  esc:back  /:filter  s:sort  c:copy id  e:export  a:all f
 
 ## 200x50 profile=ascii
 ### 1 list pushed; fetch ran, result held
-frame: lines 5/50 | widest 200/200 | held-completions 2 | pending-cmds 0
+frame: lines 5/50 | widest 200/200 | held-completions 1 | pending-cmds 0
 --- view ---
 Users
 ⣾  Loading...
@@ -337,17 +469,7 @@ Home > Users                                                                    
 --- end ---
 
 ### 2 help opened on top (result still held)
-frame: lines 5/50 | widest 200/200 | held-completions 3 | pending-cmds 0
---- view ---
-Users
-⣾  Loading...
-
-────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
-Home > Users                                                                                                  n:new  ·  esc:back  /:filter  s:sort  c:copy id  e:export  a:all fields  r:refresh  ?:help
---- end ---
-
-### 3 list result delivered while help is the top screen
-frame: lines 72/50 | widest 200/200 | held-completions 0 | pending-cmds 1
+frame: lines 72/50 | widest 200/200 | held-completions 1 | pending-cmds 0
 --- view ---
 Keyboard Shortcuts
 
@@ -423,7 +545,84 @@ Search
 Home > Users > Help                                                                                                                                                                     esc:back  ?:help
 --- end ---
 
-### 4 back on the list: the result went to help and was dropped
+### 3 list result delivered while help is the top screen
+frame: lines 72/50 | widest 200/200 | held-completions 0 | pending-cmds 0
+--- view ---
+Keyboard Shortcuts
+
+
+Global
+──────
+  q  Quit
+  ?  Toggle help
+  esc  Go back
+
+Navigation
+──────────
+  j / k  Move down / up
+  g / G  Jump to top / bottom
+  enter  Open selected item
+
+Home Screen
+───────────
+  d  Open dashboard
+  b  Toggle bookmark
+  /  Filter resources
+
+List Screen
+───────────
+  /  Filter or search
+  s  Cycle sort field
+  S  Toggle sort direction
+  r  Refresh data
+  a  Toggle all fields
+  c  Copy ID to clipboard
+  e  Export data
+  n  Create new resource
+
+Detail Screen
+─────────────
+  tab  Switch to associations
+  h / l  Previous / next target type
+  a  Toggle all fields
+  r  Refresh data
+  c  Copy ID to clipboard
+  e  Export data
+  d  Delete resource
+  E  Edit resource
+
+Form (Create / Edit)
+────────────────────
+  j / k  Navigate fields
+  h / l / ← / → / space  Toggle boolean
+  ctrl+s  Save
+  esc  Cancel
+
+Event Detail
+────────────
+  c  Copy event JSON
+  e  Export event
+  x  AI explanation
+  j / k  Scroll
+
+Filter Syntax
+─────────────
+  field:op:value  Filter expression
+  eq, ne  Equal, not equal
+  gt, lt  Greater than, less than
+  gte, lte  Greater or equal, less or equal
+
+Search
+──────
+  ~term  Text search across fields
+
+  Press ? or Esc to close
+
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+Home > Users > Help                                                                                                                                                                     esc:back  ?:help
+--- end ---
+
+### 4 back on the list: the covered list received its rows (UX-01 fixed)
 frame: lines 46/50 | widest 200/200 | held-completions 0 | pending-cmds 0
 --- view ---
 Users (40 items)
@@ -474,7 +673,7 @@ user40      user40@example.com  F40          L40         true         false
 Home > Users                                                                                                  n:new  ·  esc:back  /:filter  s:sort  c:copy id  e:export  a:all fields  r:refresh  ?:help
 --- end ---
 
-### 5 manual refresh (r) is the only way out
+### 5 manual refresh (r) still works
 frame: lines 46/50 | widest 200/200 | held-completions 0 | pending-cmds 0
 --- view ---
 Users (40 items)

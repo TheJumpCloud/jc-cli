@@ -1,6 +1,6 @@
 # ux-before: baseline witnesses of the current TUI
 
-Produced by task T-1.3 at base commit `8e5d297` (code state of `f1e0726`).
+Produced by task T-1.3 at base commit `8e5d297` (code state of `f1e0726`); harness updated after T-1.1 (see Harness notes).
 These files record what the TUI renders **today**, including its defects. They
 are evidence for the overhaul, **not goldens to preserve**. A migration that
 changes a witnessed screen is expected to; regenerate with `-update`.
@@ -38,20 +38,43 @@ go test ./internal/tui ./internal/tui/screen -run 'TestUX' -update     # regener
 The default run renders every state twice and fails if the renders differ, and
 fails if a witness file is missing. It does **not** compare with the stored
 files, so a screen that changes on purpose does not break unrelated gates.
-`-ux-check` is the strict comparison: it passes on the base commit and is
+`-ux-check` is the strict comparison: it passes on the current tree and is
 expected to fail wherever a task migrates a screen.
+
+## Harness notes (T-1.3 fix, after T-1.1)
+
+`tui.App` wraps every command a screen returns, so the harness can no longer
+tell a timer (`tea.Tick`, `tea.Every`, cursor blink) by its closure name, and
+results arrive in unexported `routedMsg`/`groupMsg` envelopes. The driver now
+(a) opens the envelopes by reflection to find pushed screens (fake-fetcher
+injection), flashes, navigation and droppable spinner/cursor messages;
+(b) classifies a command that is still running after 1 ms by its goroutine
+stack (`bubbletea.Tick`/`Every`/`cursor`): it is logged as `timer not run: ...`
+and left to expire, and the test waits for it in cleanup, so no goroutine
+outlives its test; (c) delivers an emptied `groupMsg` for a dropped member of
+a command group so the group's queued navigation is not stranded. `time.Local`
+is set to UTC once in `init()` and never touched again (writing it per test
+raced with timer goroutines). Timestamps cut by a table column
+(`2026-12-10T13:~`) are normalised like whole ones: the device `lastContact`
+column used to change with the date and the hour.
 
 ## Known defects witnessed
 
 File names are `<state>.txt` in this directory; numbers are lines/height or
 widest/width at the size given.
 
-**UX-01: results lost when the screen is covered.** `app-list-help-delayed.txt`:
-users list, `?` before the fetch lands, result delivered while Help is on top,
-back: the list is still `Loading...` (step 4) and recovers only by manual `r`.
+**UX-01 (FIXED by T-1.1): results lost when the screen is covered.**
+`app-list-help-delayed.txt`: users list, `?` before the fetch lands, result
+delivered while Help is on top, back. At base the list stayed `Loading...`
+until a manual `r`; since T-1.1 (frame-scoped routing in `tui.App`) the result is
+routed to the list's own frame and step 4 shows the rows.
 `app-dashboard-config-delayed.txt`: `c` on the dashboard during its ~20 fetches;
-after the results land on the config screen and `esc`, every card and widget is
-still `loading...`. Screen-level repro: `TestUXDelayedCompletion`.
+since T-1.1 the dashboard is populated after `esc` (it was all `loading...`).
+Both flows now assert the fixed behaviour (`TestUXAppBaseline_*`,
+`TestUXDelayedCompletion`) and are kept as regression guards. Their step-2/3
+"held-completions" counts differ from the base files because the harness now
+reads through App's scoped envelopes: it recognises navigation and drops
+spinner ticks that it previously mis-delivered.
 
 **UX-02: delete and export prompts invisible.** `detail-user-delete.txt`,
 `detail-user-export.txt`: the prompt is glued to the full-width viewport line,

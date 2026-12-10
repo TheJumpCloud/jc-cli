@@ -36,8 +36,10 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
+	"unsafe"
 
 	"github.com/TheJumpCloud/jc-cli/internal/api"
 	"github.com/TheJumpCloud/jc-cli/internal/apple_mdm"
@@ -73,6 +75,13 @@ func uxUpdating() bool {
 	f := flag.Lookup("update")
 	return f != nil && f.Value.String() == "true"
 }
+
+// time.Local is process-global and read by every goroutine that calls
+// time.Now().Local() or formats a time. Writing it from a test while a timer
+// goroutine runs is a data race, so it is fixed once, before any test or
+// goroutine of this package exists, and never touched again. The witnesses
+// are zone-independent only if the zone is UTC.
+func init() { time.Local = time.UTC }
 
 // uxHost is the only host a fixture client may talk to. RFC 6761 reserves
 // .invalid, so even a leaked URL cannot resolve.
@@ -238,6 +247,8 @@ type uxEnv struct {
 	Log *uxLog
 	Dir string // temp HOME
 
+	timers sync.WaitGroup // timer commands the driver stopped waiting for
+
 	// Effects the harness fakes out, for assertions.
 	Clipboard []string
 	Bookmarks []string
@@ -259,6 +270,9 @@ func newUXEnv(t *testing.T) *uxEnv {
 	dir := t.TempDir()
 	e := &uxEnv{t: t, Dir: dir, Log: &uxLog{}}
 	e.Net = &uxNet{t: t, log: e.Log}
+	// A timer command cannot be cancelled; it ends when its duration passes.
+	// Wait for them so no goroutine outlives the test that started it.
+	t.Cleanup(e.timers.Wait)
 
 	for k, v := range map[string]string{
 		"HOME": dir, "USERPROFILE": dir, "XDG_CONFIG_HOME": dir + "/.config", "XDG_CACHE_HOME": dir + "/.cache",
@@ -274,10 +288,6 @@ func newUXEnv(t *testing.T) *uxEnv {
 	} {
 		t.Setenv(k, v)
 	}
-	oldLocal := time.Local
-	time.Local = time.UTC
-	t.Cleanup(func() { time.Local = oldLocal })
-
 	viper.Reset()
 	t.Cleanup(viper.Reset)
 
@@ -343,6 +353,7 @@ func newUXEnv(t *testing.T) *uxEnv {
 // norm replaces machine-specific text (the temp dir) so witnesses are stable.
 func (e *uxEnv) norm(s string) string {
 	s = uxNowRe.ReplaceAllString(s, "XXXX-XX-XXTXX:XX:XXZ")
+	s = uxNowCutRe.ReplaceAllString(s, "XXXX-XX-XXTXX:~")
 	return uxStampRe.ReplaceAllString(strings.ReplaceAll(s, e.Dir, "$TMP"), "<stamp>")
 }
 
@@ -350,6 +361,10 @@ func (e *uxEnv) norm(s string) string {
 // wall clock (device lastContact, which the dashboard buckets by age) produce
 // them; the replacement keeps the width.
 var uxNowRe = regexp.MustCompile(`\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z`)
+
+// uxNowCutRe matches the same timestamps after a table column cut them at
+// "T12:~"; without it the witnesses change with the date and the hour.
+var uxNowCutRe = regexp.MustCompile(`\d{4}-\d{2}-\d{2}T\d{2}:~`)
 
 // uxStampRe matches the YYYYMMDD-HHMMSS suffix of exported file names.
 var uxStampRe = regexp.MustCompile(`\d{8}-\d{6}`)
@@ -409,10 +424,11 @@ func (d *uxDriver) Resize(w, h int) {
 
 // Send feeds one message to the App. Returned commands queue as pending.
 func (d *uxDriver) Send(msg tea.Msg) {
-	if s, ok := uxScreenOf(msg); ok {
+	inner, _ := uxUnwrap(msg)
+	if s, ok := uxScreenOf(inner); ok {
 		d.env.injectFetcher(s)
 	}
-	if f, ok := msg.(tui.FlashMsg); ok {
+	if f, ok := inner.(tui.FlashMsg); ok {
 		d.env.Log.Add("flash %q", d.env.norm(f.Text))
 		// Drop the clear timer: it is a 2s sleep, not data.
 		_, _ = d.app.Update(msg)
@@ -448,9 +464,11 @@ func (d *uxDriver) Drop() { d.pending, d.held = nil, nil }
 const uxCmdDeadline = 1500 * time.Millisecond
 
 // Collect executes every pending command (batches expanded) against the fake
-// transport and moves the results to held, in command order. Timers and
-// cursor blinks are dropped by type; a command that has not finished by the
-// deadline is abandoned and logged.
+// transport and moves the results to held, in command order. App wraps every
+// command a screen returns, so a timer cannot be told apart by its closure:
+// a command still running after a short probe is classified by its goroutine
+// stack, and a timer is recorded and left to expire on its own. Anything else
+// that has not finished by the deadline is abandoned and logged.
 func (d *uxDriver) Collect() {
 	cmds := d.pending
 	d.pending = nil
@@ -462,11 +480,23 @@ func (d *uxDriver) Collect() {
 				cmds = append(cmds, kids...)
 				continue
 			}
-			if why := uxDropReason(m); why != "" {
-				d.env.Log.Add("dropped %s", why)
+			inner, _ := uxUnwrap(m)
+			if why := uxDropReason(inner); why != "" {
+				if why == "cursor.blinkCanceled" {
+					// A cancelled blink returns at once; whether the probe
+					// caught it asleep or already done must not show.
+					d.env.Log.Add("timer not run: cursor.(*Model).BlinkCmd.func1")
+				} else {
+					d.env.Log.Add("dropped %s", why)
+				}
+				// A dropped member of a command group must still be counted,
+				// or the group's queued navigation would never run.
+				if rel, ok := uxRelease(m); ok {
+					d.held = append(d.held, rel)
+				}
 				continue
 			}
-			if _, ok := m.(tea.QuitMsg); ok {
+			if _, ok := inner.(tea.QuitMsg); ok {
 				d.quit = true
 				d.env.Log.Add("quit")
 				continue
@@ -476,67 +506,176 @@ func (d *uxDriver) Collect() {
 	}
 }
 
+// uxCall is one running command.
+type uxCall struct {
+	done chan uxResult
+	gid  atomic.Int64 // goroutine id, set before the command starts
+}
+
+type uxResult struct {
+	msg   tea.Msg
+	panic any
+}
+
+// uxProbe is how often running commands are re-examined. It must stay far
+// below the shortest timer (the 100ms spinner tick), or a stalled harness
+// would see the timer fire and log a drop instead of a skipped timer.
+const uxProbe = time.Millisecond
+
 func (d *uxDriver) run(cmds []tea.Cmd) []tea.Msg {
-	type res struct {
-		msg   tea.Msg
-		panic any
-	}
-	chans := make([]chan res, len(cmds))
+	calls := make([]*uxCall, len(cmds))
 	for i, c := range cmds {
-		ch := make(chan res, 1)
-		chans[i] = ch
-		if name := uxTimerName(c); name != "" {
-			// A sleeping timer is not data: running it would only stall the
-			// harness. Recorded, never run, never delivered.
-			d.env.Log.Add("timer not run: %s", name)
-			ch <- res{}
-			continue
-		}
+		call := &uxCall{done: make(chan uxResult, 1)}
+		calls[i] = call
 		go func(c tea.Cmd) {
 			defer func() {
 				if r := recover(); r != nil {
-					ch <- res{panic: r}
+					call.done <- uxResult{panic: r}
 				}
 			}()
-			ch <- res{msg: c()}
+			call.gid.Store(uxGoroutineID())
+			call.done <- uxResult{msg: c()}
 		}(c)
 	}
-	deadline := time.After(uxCmdDeadline)
+	results := make([]tea.Msg, len(cmds))
+	live := make(map[int]bool, len(cmds))
+	for i := range calls {
+		live[i] = true
+	}
+	deadline := time.Now().Add(uxCmdDeadline)
+	for len(live) > 0 {
+		for i := range live {
+			select {
+			case r := <-calls[i].done:
+				delete(live, i)
+				if r.panic != nil {
+					d.t.Errorf("uxfixture: command panicked: %v", r.panic)
+				} else {
+					results[i] = r.msg
+				}
+			default:
+			}
+		}
+		if len(live) == 0 {
+			break
+		}
+		time.Sleep(uxProbe)
+		stacks := uxStacks()
+		for _, i := range uxSorted(live) {
+			// A timer is not data: running it would only stall the harness.
+			// Recorded, never delivered; the goroutine ends when it fires.
+			if name := uxTimerFrame(stacks[calls[i].gid.Load()]); name != "" {
+				d.env.Log.Add("timer not run: %s", name)
+				d.env.timers.Add(1)
+				go func(c *uxCall) { <-c.done; d.env.timers.Done() }(calls[i])
+				delete(live, i)
+			}
+		}
+		if len(live) > 0 && time.Now().After(deadline) {
+			for _, i := range uxSorted(live) {
+				d.env.Log.Add("abandoned command #%d (no result within %s: blocked I/O)", i, uxCmdDeadline)
+			}
+			break
+		}
+	}
 	out := make([]tea.Msg, 0, len(cmds))
-	for i, ch := range chans {
-		select {
-		case r := <-ch:
-			if r.panic != nil {
-				d.t.Errorf("uxfixture: command panicked: %v", r.panic)
-				continue
-			}
-			if r.msg != nil {
-				out = append(out, r.msg)
-			}
-		case <-deadline:
-			d.env.Log.Add("abandoned command #%d (no result within %s: timer or blocked I/O)", i, uxCmdDeadline)
-			// Keep honouring the one deadline for the rest.
-			deadline = time.After(0)
+	for _, m := range results {
+		if m != nil {
+			out = append(out, m)
 		}
 	}
 	return out
 }
 
-// uxTimerName returns the name of a command built by tea.Tick, tea.Every or a
-// cursor-blink helper, identified by the closure's defining function, so it
-// can be skipped without sleeping through it.
-func uxTimerName(c tea.Cmd) string {
-	f := runtime.FuncForPC(reflect.ValueOf(c).Pointer())
-	if f == nil {
-		return ""
+func uxSorted(set map[int]bool) []int {
+	keys := make([]int, 0, len(set))
+	for k := range set {
+		keys = append(keys, k)
 	}
-	n := f.Name()
-	for _, marker := range []string{"bubbletea.Tick.", "bubbletea.Every.", "/cursor."} {
-		if strings.Contains(n, marker) {
-			return n[strings.LastIndex(n, "/")+1:]
+	sort.Ints(keys)
+	return keys
+}
+
+// uxGoroutineID reads the calling goroutine's id from its stack header.
+func uxGoroutineID() int64 {
+	var buf [64]byte
+	var id int64
+	_, _ = fmt.Sscanf(string(buf[:runtime.Stack(buf[:], false)]), "goroutine %d ", &id)
+	return id
+}
+
+// uxStacks returns every goroutine's stack text keyed by goroutine id.
+func uxStacks() map[int64]string {
+	buf := make([]byte, 1<<16)
+	for {
+		n := runtime.Stack(buf, true)
+		if n < len(buf) {
+			buf = buf[:n]
+			break
+		}
+		buf = make([]byte, 2*len(buf))
+	}
+	out := map[int64]string{}
+	for _, block := range strings.Split(string(buf), "\n\n") {
+		var id int64
+		if _, err := fmt.Sscanf(block, "goroutine %d ", &id); err == nil {
+			out[id] = block
+		}
+	}
+	return out
+}
+
+// uxTimerFrame returns the innermost timer frame on a stack (a tea.Tick,
+// tea.Every or cursor-blink closure), shortened to "pkg.Func.funcN", or "".
+func uxTimerFrame(stack string) string {
+	for _, line := range strings.Split(stack, "\n") {
+		if strings.HasPrefix(line, "\t") || !strings.Contains(line, "(") {
+			continue
+		}
+		n := line[:strings.LastIndex(line, "(")] // drop the argument list
+		for _, marker := range []string{"bubbletea.Tick.", "bubbletea.Every.", "/cursor."} {
+			if strings.Contains(n, marker) {
+				return n[strings.LastIndex(n, "/")+1:]
+			}
 		}
 	}
 	return ""
+}
+
+// uxUnwrap strips the frame-scope envelopes tui.App puts on command results
+// (routedMsg, groupMsg). They are unexported and the package offers no way to
+// open them, so their msg field is read through reflect. A renamed envelope
+// degrades to "unrecognised message", not to a silent skip.
+func uxUnwrap(m tea.Msg) (tea.Msg, bool) {
+	wrapped := false
+	for {
+		v := reflect.ValueOf(m)
+		if v.Kind() != reflect.Struct {
+			return m, wrapped
+		}
+		if n := v.Type().String(); n != "tui.routedMsg" && n != "tui.groupMsg" {
+			return m, wrapped
+		}
+		p := reflect.New(v.Type()).Elem()
+		p.Set(v)
+		f := p.FieldByName("msg")
+		m = reflect.NewAt(f.Type(), unsafe.Pointer(f.UnsafeAddr())).Elem().Interface()
+		wrapped = true
+	}
+}
+
+// uxRelease returns a copy of a groupMsg whose payload is empty: delivering it
+// counts the member as finished without handing the screen a timer message.
+func uxRelease(m tea.Msg) (tea.Msg, bool) {
+	v := reflect.ValueOf(m)
+	if v.Kind() != reflect.Struct || v.Type().String() != "tui.groupMsg" {
+		return nil, false
+	}
+	p := reflect.New(v.Type()).Elem()
+	p.Set(v)
+	f := p.FieldByName("msg")
+	reflect.NewAt(f.Type(), unsafe.Pointer(f.UnsafeAddr())).Elem().Set(reflect.Zero(f.Type()))
+	return p.Interface(), true
 }
 
 // uxChildren expands tea.BatchMsg and tea.sequenceMsg (both []tea.Cmd).
@@ -621,6 +760,7 @@ func (d *uxDriver) Settle() {
 // uxNavOnly accepts only navigation messages (push/pop/replace), so a test can
 // let the stack change while data completions stay held.
 func uxNavOnly(m tea.Msg) bool {
+	m, _ = uxUnwrap(m)
 	switch fmt.Sprintf("%T", m) {
 	case "tui.PushScreenMsg", "tui.PopScreenMsg", "tui.ReplaceScreenMsg":
 		return true
@@ -1736,9 +1876,10 @@ func TestUXHarnessIsolation(t *testing.T) {
 	}
 }
 
-// TestUXDelayedCompletion is the UX-01 witness at screen level: a list
-// pushed, covered by help, completes while covered, and is revealed again.
-// The assertion records current behaviour (the rows are lost); T-1.1 flips it.
+// TestUXDelayedCompletion is the UX-01 guard at screen level: a list pushed,
+// covered by help, completes while covered, and is revealed again. Before
+// T-1.1 the rows were lost and the list stayed on its spinner; App now routes
+// the result to the list's own frame, so the rows must be there.
 func TestUXDelayedCompletion(t *testing.T) {
 	e := newUXEnv(t)
 	uxRoutes(e)
@@ -1756,12 +1897,26 @@ func TestUXDelayedCompletion(t *testing.T) {
 	d.Key("esc")
 	d.Settle()
 	view := d.View()
-	if strings.Contains(view, "user01") {
-		t.Skipf("UX-01 is fixed here: rows survive a covered completion")
+	if !strings.Contains(view, "user01") || strings.Contains(view, "Loading") {
+		t.Fatalf("UX-01 regressed: rows lost to a covered completion, got:\n%s", view)
 	}
-	if !strings.Contains(view, "Loading") {
-		t.Fatalf("baseline expected the permanent spinner, got:\n%s", view)
+}
+
+// TestUXFetcherInjection guards the harness against T-1.1's message wrapping:
+// a screen pushed by another screen arrives inside a scoped envelope, and the fake
+// fetcher must still reach it (else it would try a real client).
+func TestUXFetcherInjection(t *testing.T) {
+	e := newUXEnv(t)
+	uxRoutes(e)
+	d := e.Mount(NewListScreen(uxEntry(t, "users")), 100, 30)
+	d.Key("enter") // opens a DetailScreen: PushScreenMsg returned by the list
+	d.Settle()
+	for _, s := range e.Log.Entries() {
+		if strings.HasPrefix(s, "net GET /api/systemusers/") {
+			return
+		}
 	}
+	t.Fatalf("detail screen pushed by the list never reached the fake transport: %v", e.Log.Entries())
 }
 
 // TestUXConstructorInventory pairs every exported New*Screen constructor in

@@ -10,7 +10,9 @@ package tui_test
 //	internal/tui/screen/testdata/ux-before/app-*.txt
 //
 // Flags: -update rewrites them, -ux-check compares (default: determinism and
-// existence only). They record CURRENT behaviour, including UX-01.
+// existence only). They record CURRENT behaviour. UX-01 (results lost while a
+// screen is covered) was fixed by T-1.1's frame-scoped routing, so the two
+// delayed-completion flows now assert that the covered screen receives its result.
 
 import (
 	"flag"
@@ -22,8 +24,10 @@ import (
 	"reflect"
 	"runtime"
 	"strings"
+	"sync"
 	"testing"
 	"time"
+	"unsafe"
 
 	"github.com/TheJumpCloud/jc-cli/internal/api"
 	"github.com/TheJumpCloud/jc-cli/internal/tui"
@@ -115,6 +119,7 @@ type uxApp struct {
 	w, h    int
 	pending []tea.Cmd
 	held    []tea.Msg
+	timers  sync.WaitGroup // timer commands collect stopped waiting for
 }
 
 func uxIsolate(t *testing.T) {
@@ -141,6 +146,8 @@ func newUXApp(t *testing.T, w, h int) *uxApp {
 	app := tui.NewApp(uxAppHome{})
 	app.NewHelpScreen = func() tui.Screen { return screen.NewHelpScreen() }
 	a := &uxApp{t: t, app: app, net: &uxAppNet{t: t}, w: w, h: h}
+	// A timer command cannot be cancelled; wait so none outlives the test.
+	t.Cleanup(a.timers.Wait)
 	a.send(tea.WindowSizeMsg{Width: w, Height: h})
 	return a
 }
@@ -165,45 +172,127 @@ func (a *uxApp) key(names ...string) {
 	}
 }
 
-func uxIsTimer(c tea.Cmd) bool {
-	f := runtime.FuncForPC(reflect.ValueOf(c).Pointer())
-	if f == nil {
-		return false
+// uxUnwrap strips the envelopes (routedMsg, groupMsg) tui.App puts on command
+// results. They are unexported and the package offers no way to open them, so
+// the msg field is read through reflect.
+func uxUnwrap(m tea.Msg) tea.Msg {
+	for {
+		v := reflect.ValueOf(m)
+		if v.Kind() != reflect.Struct {
+			return m
+		}
+		if n := v.Type().String(); n != "tui.routedMsg" && n != "tui.groupMsg" {
+			return m
+		}
+		p := reflect.New(v.Type()).Elem()
+		p.Set(v)
+		f := p.FieldByName("msg")
+		m = reflect.NewAt(f.Type(), unsafe.Pointer(f.UnsafeAddr())).Elem().Interface()
 	}
-	n := f.Name()
-	return strings.Contains(n, "bubbletea.Tick.") || strings.Contains(n, "bubbletea.Every.") || strings.Contains(n, "/cursor.")
 }
 
-// collect runs pending commands (batches expanded, timers skipped) and holds
-// their results without delivering them.
+// uxRelease copies a groupMsg with an empty payload: delivering it counts a
+// dropped member as finished so the group's queued navigation still runs.
+func uxRelease(m tea.Msg) (tea.Msg, bool) {
+	v := reflect.ValueOf(m)
+	if v.Kind() != reflect.Struct || v.Type().String() != "tui.groupMsg" {
+		return nil, false
+	}
+	p := reflect.New(v.Type()).Elem()
+	p.Set(v)
+	f := p.FieldByName("msg")
+	reflect.NewAt(f.Type(), unsafe.Pointer(f.UnsafeAddr())).Elem().Set(reflect.Zero(f.Type()))
+	return p.Interface(), true
+}
+
+// uxBlockedOnTimer reports whether goroutine gid is asleep inside a tea.Tick,
+// tea.Every or cursor-blink closure. App wraps every command, so the closure
+// of the command itself no longer names the timer; the stack does.
+func uxBlockedOnTimer(gid int64) bool {
+	buf := make([]byte, 1<<16)
+	for {
+		n := runtime.Stack(buf, true)
+		if n < len(buf) {
+			buf = buf[:n]
+			break
+		}
+		buf = make([]byte, 2*len(buf))
+	}
+	for _, block := range strings.Split(string(buf), "\n\n") {
+		var id int64
+		if _, err := fmt.Sscanf(block, "goroutine %d ", &id); err != nil || id != gid {
+			continue
+		}
+		return strings.Contains(block, "bubbletea.Tick.") || strings.Contains(block, "bubbletea.Every.") || strings.Contains(block, "/cursor.")
+	}
+	return false
+}
+
+func uxGoroutineID() int64 {
+	var buf [64]byte
+	var id int64
+	_, _ = fmt.Sscanf(string(buf[:runtime.Stack(buf[:], false)]), "goroutine %d ", &id)
+	return id
+}
+
+// collect runs pending commands (batches expanded) and holds their results
+// without delivering them. A command still running is a timer if its stack
+// says so (skipped; it ends when it fires) and unexpected blocking I/O after
+// 2s. Spinner and cursor messages are dropped, never delivered.
 func (a *uxApp) collect() {
 	cmds := a.pending
 	a.pending = nil
 	for round := 0; len(cmds) > 0 && round < 8; round++ {
 		var next []tea.Cmd
 		for _, c := range cmds {
-			if c == nil || uxIsTimer(c) {
+			if c == nil {
 				continue
 			}
 			done := make(chan tea.Msg, 1)
-			go func() { done <- c() }()
-			select {
-			case m := <-done:
-				if b, ok := m.(tea.BatchMsg); ok {
-					next = append(next, b...)
-				} else if m != nil && !strings.HasPrefix(fmt.Sprintf("%T", m), "spinner.") {
-					a.held = append(a.held, m)
+			var gid int64
+			started := make(chan struct{})
+			go func() { gid = uxGoroutineID(); close(started); done <- c() }()
+			<-started
+			var m tea.Msg
+			deadline := time.Now().Add(2 * time.Second)
+		wait:
+			for {
+				select {
+				case m = <-done:
+					break wait
+				case <-time.After(time.Millisecond):
+					if uxBlockedOnTimer(gid) {
+						a.timers.Add(1)
+						go func() { <-done; a.timers.Done() }()
+						break wait
+					}
+					if time.Now().After(deadline) {
+						a.t.Errorf("uxbaseline: command did not finish (unexpected blocking I/O)")
+						break wait
+					}
 				}
-			case <-time.After(2 * time.Second):
-				a.t.Errorf("uxbaseline: command did not finish (unexpected blocking I/O)")
 			}
+			if b, ok := m.(tea.BatchMsg); ok {
+				next = append(next, b...)
+				continue
+			}
+			if m == nil {
+				continue
+			}
+			if n := fmt.Sprintf("%T", uxUnwrap(m)); strings.HasPrefix(n, "spinner.") || strings.HasPrefix(n, "cursor.") {
+				if rel, ok := uxRelease(m); ok {
+					a.held = append(a.held, rel)
+				}
+				continue
+			}
+			a.held = append(a.held, m)
 		}
 		cmds = next
 	}
 }
 
 func uxNav(m tea.Msg) bool {
-	switch m.(type) {
+	switch uxUnwrap(m).(type) {
 	case tui.PushScreenMsg, tui.PopScreenMsg, tui.ReplaceScreenMsg:
 		return true
 	}
@@ -291,9 +380,10 @@ func uxAppWitness(t *testing.T, name string, build func(w, h int) string) {
 	}
 }
 
-// TestUXAppBaseline_ListHelpDelayed is the UX-01 witness: open a list, open
-// help before the fetch lands, let the result arrive while help is on top,
-// then go back. The list is still loading, and stays so until refreshed.
+// TestUXAppBaseline_ListHelpDelayed is the UX-01 flow, now a regression guard:
+// open a list, open help before the fetch lands, let the result arrive while
+// help is on top, then go back. Before T-1.1 the result went to help and the
+// list stayed Loading until refreshed; now it is routed to the list's frame.
 func TestUXAppBaseline_ListHelpDelayed(t *testing.T) {
 	uxAppWitness(t, "list-help-delayed", func(w, h int) string {
 		a := newUXApp(t, w, h)
@@ -312,10 +402,13 @@ func TestUXAppBaseline_ListHelpDelayed(t *testing.T) {
 		fl.step(a, "3 list result delivered while help is the top screen")
 		a.key("esc")
 		a.settle()
-		fl.step(a, "4 back on the list: the result went to help and was dropped")
+		fl.step(a, "4 back on the list: the covered list received its rows (UX-01 fixed)")
+		if v := a.view(); !strings.Contains(v, "user01") || strings.Contains(v, "Loading") {
+			t.Errorf("UX-01 regressed: list lost its result while covered:\n%s", v)
+		}
 		a.key("r")
 		a.settle()
-		fl.step(a, "5 manual refresh (r) is the only way out")
+		fl.step(a, "5 manual refresh (r) still works")
 		if len(a.net.reqs) == 0 {
 			t.Fatal("no fake request was made")
 		}
@@ -323,8 +416,11 @@ func TestUXAppBaseline_ListHelpDelayed(t *testing.T) {
 	})
 }
 
-// TestUXAppBaseline_DashboardConfig is the other UX-01 witness: the dashboard
-// fires ~20 fetches, c pushes the config screen, and the results land on it.
+// TestUXAppBaseline_DashboardConfig is the other UX-01 flow: the dashboard
+// fires ~20 fetches, c pushes the config screen, and the results land while it
+// is on top. They are routed to the dashboard's frame, so it is populated on
+// return. (T-1.1 also pauses the dashboard's refresh timer while covered; the
+// timer is never run here, so that is covered by dashboard_test.go.)
 func TestUXAppBaseline_DashboardConfig(t *testing.T) {
 	uxAppWitness(t, "dashboard-config-delayed", func(w, h int) string {
 		a := newUXApp(t, w, h)
@@ -337,11 +433,14 @@ func TestUXAppBaseline_DashboardConfig(t *testing.T) {
 		a.key("c")
 		a.collect()
 		a.deliver(uxNav)
-		fl.step(a, "2 config screen opened over the dashboard")
+		fl.step(a, "2 config screen opened over the dashboard (results still held)")
 		a.deliver(func(tea.Msg) bool { return true })
 		a.key("esc")
 		a.settle()
-		fl.step(a, "3 back on the dashboard after results were delivered to config")
+		fl.step(a, "3 back on the dashboard: results delivered while covered are shown (UX-01 fixed)")
+		if v := a.view(); !strings.Contains(v, "40") || strings.Contains(v, "loading...") {
+			t.Errorf("UX-01 regressed: dashboard lost its results while covered:\n%s", v)
+		}
 		return fl.b.String()
 	})
 }

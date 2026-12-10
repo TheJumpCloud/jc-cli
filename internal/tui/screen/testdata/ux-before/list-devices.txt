@@ -9,22 +9,22 @@ frame: lines 23/24 | widest 80/80 | footer-lines 2 | flags: FOOTER-WRAP -
 Devices (24 items)
 displayNa~  hostname            os      osVersi~  lastContact      agentVersi~
 ──────────────────────────────────────────────────────────────────────────────
-host-01     host-01.corp.exam~  Windo~            2026-12-10T12:~  2.1.1
-host-02     host-02.corp.exam~  Ubuntu            2026-12-07T17:~  2.1.2
-host-03     host-03.corp.exam~  Windo~            2026-11-10T17:~  2.1.3
-host-04     host-04.corp.exam~  Mac O~            2026-12-10T17:~  2.1.4
-host-05     host-05.corp.exam~  Mac O~            2026-12-10T12:~  2.1.5
-host-06     host-06.corp.exam~  Windo~            2026-12-07T17:~  2.1.6
-host-07     host-07.corp.exam~  Ubuntu            2026-11-10T17:~  2.1.7
-host-08     host-08.corp.exam~  Windo~            2026-12-10T17:~  2.1.8
-host-09     host-09.corp.exam~  Mac O~            2026-12-10T12:~  2.1.9
-host-10     host-10.corp.exam~  Mac O~            2026-12-07T17:~  2.1.10
-host-11     host-11.corp.exam~  Windo~            2026-11-10T17:~  2.1.11
-host-12     host-12.corp.exam~  Ubuntu            2026-12-10T17:~  2.1.12
-host-13     host-13.corp.exam~  Windo~            2026-12-10T12:~  2.1.13
-host-14     host-14.corp.exam~  Mac O~            2026-12-07T17:~  2.1.14
-host-15     host-15.corp.exam~  Mac O~            2026-11-10T17:~  2.1.15
-host-16     host-16.corp.exam~  Windo~            2026-12-10T17:~  2.1.16
+host-01     host-01.corp.exam~  Windo~            XXXX-XX-XXTXX:~  2.1.1
+host-02     host-02.corp.exam~  Ubuntu            XXXX-XX-XXTXX:~  2.1.2
+host-03     host-03.corp.exam~  Windo~            XXXX-XX-XXTXX:~  2.1.3
+host-04     host-04.corp.exam~  Mac O~            XXXX-XX-XXTXX:~  2.1.4
+host-05     host-05.corp.exam~  Mac O~            XXXX-XX-XXTXX:~  2.1.5
+host-06     host-06.corp.exam~  Windo~            XXXX-XX-XXTXX:~  2.1.6
+host-07     host-07.corp.exam~  Ubuntu            XXXX-XX-XXTXX:~  2.1.7
+host-08     host-08.corp.exam~  Windo~            XXXX-XX-XXTXX:~  2.1.8
+host-09     host-09.corp.exam~  Mac O~            XXXX-XX-XXTXX:~  2.1.9
+host-10     host-10.corp.exam~  Mac O~            XXXX-XX-XXTXX:~  2.1.10
+host-11     host-11.corp.exam~  Windo~            XXXX-XX-XXTXX:~  2.1.11
+host-12     host-12.corp.exam~  Ubuntu            XXXX-XX-XXTXX:~  2.1.12
+host-13     host-13.corp.exam~  Windo~            XXXX-XX-XXTXX:~  2.1.13
+host-14     host-14.corp.exam~  Mac O~            XXXX-XX-XXTXX:~  2.1.14
+host-15     host-15.corp.exam~  Mac O~            XXXX-XX-XXTXX:~  2.1.15
+host-16     host-16.corp.exam~  Windo~            XXXX-XX-XXTXX:~  2.1.16
 
 ────────────────────────────────────────────────────────────────────────────────
 Home > Devices esc:back  /:filter  s:sort  c:copy id  e:export  a:all fields
@@ -37,22 +37,22 @@ frame: lines 23/24 | widest 80/80 | footer-lines 2 | flags: FOOTER-WRAP -
 Devices (24 items)
 displayNa~  hostname            os      osVersi~  lastContact      agentVersi~
 ──────────────────────────────────────────────────────────────────────────────
-host-09     host-09.corp.exam~  Mac O~            2026-12-10T12:~  2.1.9
-host-10     host-10.corp.exam~  Mac O~            2026-12-07T17:~  2.1.10
-host-11     host-11.corp.exam~  Windo~            2026-11-10T17:~  2.1.11
-host-12     host-12.corp.exam~  Ubuntu            2026-12-10T17:~  2.1.12
-host-13     host-13.corp.exam~  Windo~            2026-12-10T12:~  2.1.13
-host-14     host-14.corp.exam~  Mac O~            2026-12-07T17:~  2.1.14
-host-15     host-15.corp.exam~  Mac O~            2026-11-10T17:~  2.1.15
-host-16     host-16.corp.exam~  Windo~            2026-12-10T17:~  2.1.16
-host-17     host-17.corp.exam~  Ubuntu            2026-12-10T12:~  2.1.17
-host-18     host-18.corp.exam~  Windo~            2026-12-07T17:~  2.1.18
-host-19     host-19.corp.exam~  Mac O~            2026-11-10T17:~  2.1.19
-host-20     host-20.corp.exam~  Mac O~            2026-12-10T17:~  2.1.20
-host-21     host-21.corp.exam~  Windo~            2026-12-10T12:~  2.1.21
-host-22     host-22.corp.exam~  Ubuntu            2026-12-07T17:~  2.1.22
-host-23     host-23.corp.exam~  Windo~            2026-11-10T17:~  2.1.23
-host-24     host-24.corp.exam~  Mac O~            2026-12-10T17:~  2.1.24
+host-09     host-09.corp.exam~  Mac O~            XXXX-XX-XXTXX:~  2.1.9
+host-10     host-10.corp.exam~  Mac O~            XXXX-XX-XXTXX:~  2.1.10
+host-11     host-11.corp.exam~  Windo~            XXXX-XX-XXTXX:~  2.1.11
+host-12     host-12.corp.exam~  Ubuntu            XXXX-XX-XXTXX:~  2.1.12
+host-13     host-13.corp.exam~  Windo~            XXXX-XX-XXTXX:~  2.1.13
+host-14     host-14.corp.exam~  Mac O~            XXXX-XX-XXTXX:~  2.1.14
+host-15     host-15.corp.exam~  Mac O~            XXXX-XX-XXTXX:~  2.1.15
+host-16     host-16.corp.exam~  Windo~            XXXX-XX-XXTXX:~  2.1.16
+host-17     host-17.corp.exam~  Ubuntu            XXXX-XX-XXTXX:~  2.1.17
+host-18     host-18.corp.exam~  Windo~            XXXX-XX-XXTXX:~  2.1.18
+host-19     host-19.corp.exam~  Mac O~            XXXX-XX-XXTXX:~  2.1.19
+host-20     host-20.corp.exam~  Mac O~            XXXX-XX-XXTXX:~  2.1.20
+host-21     host-21.corp.exam~  Windo~            XXXX-XX-XXTXX:~  2.1.21
+host-22     host-22.corp.exam~  Ubuntu            XXXX-XX-XXTXX:~  2.1.22
+host-23     host-23.corp.exam~  Windo~            XXXX-XX-XXTXX:~  2.1.23
+host-24     host-24.corp.exam~  Mac O~            XXXX-XX-XXTXX:~  2.1.24
 
 ────────────────────────────────────────────────────────────────────────────────
 Home > Devices esc:back  /:filter  s:sort  c:copy id  e:export  a:all fields
