@@ -38,7 +38,7 @@ func TestHomeScreen_EntrySuffixes(t *testing.T) {
 }
 
 // Every home entry labelled read-only must open screens that offer no
-// write: no n on the list, no E or d on the detail, no associations tab.
+// write: no n on the list, no e or D on the detail, no associations tab.
 func TestReadOnlyLabelMatchesTheScreens(t *testing.T) {
 	var walk func([]tui.ResourceEntry)
 	labelled := 0
@@ -56,7 +56,7 @@ func TestReadOnlyLabelMatchesTheScreens(t *testing.T) {
 			d := NewDetailScreen(e, "x", "x")
 			d.data = json.RawMessage(`{"_id":"x"}`)
 			keys := l.HelpKeys() + "  " + d.HelpKeys()
-			for _, w := range []string{"n:", "E:", "d:", "tab:"} {
+			for _, w := range []string{"n:", "e:edit", "D:", "tab:"} {
 				if strings.Contains(keys, w) {
 					t.Errorf("%s is labelled read-only, but its screens offer %q (%s)", e.Key, w, keys)
 				}
@@ -69,31 +69,49 @@ func TestReadOnlyLabelMatchesTheScreens(t *testing.T) {
 	}
 }
 
-// The real list and detail footers, through the app: esc first, ? last, the
-// screen's own keys in between.
+// The real list and detail footers, through the app. Keys come from Bindings:
+// the screen's own actions by priority, then the shell's, F1 last. Legacy hint
+// strings (HelpKeys of unmigrated screens) are no longer parsed into the footer.
 func TestScreenFooters(t *testing.T) {
 	users := tui.ResourceEntry{Key: "users", DisplayName: "Users", GraphSourceType: "user", Schema: schema.Resources["users"]}
+	loadedList := func() tui.Screen {
+		l := NewListScreen(users)
+		l.table.Rows = uxUsers(2)
+		return l
+	}
+	loadedDetail := func() tui.Screen {
+		d := NewDetailScreen(users, "x", "x")
+		d.data = json.RawMessage(`{"_id":"x"}`)
+		return d
+	}
 	for _, tc := range []struct {
 		name   string
 		screen tui.Screen
 		want   []string
+		not    []string
 	}{
-		{"list", NewListScreen(users), []string{"n:new", "esc:back  /:filter  s:sort  c:copy id  e:export  a:all fields  r:refresh  ?:help"}},
-		{"detail", func() tui.Screen {
-			d := NewDetailScreen(users, "x", "x")
-			d.data = json.RawMessage(`{"_id":"x"}`)
-			return d
-		}(), []string{"E:edit", "d:delete", "esc:back  c:copy id  e:export  a:all fields  r:refresh  ?:help"}},
-		{"recipes", NewRecipeListScreen(), []string{"n:new  e:edit", "esc:back  /:filter  r:reload  ?:help"}},
+		{"list", loadedList(), []string{"enter:open", "/:filter", "n:new", "s:sort", "y:copy id", "ctrl+e:export", "ctrl+o:back", "q:quit", "F1:help"}, []string{"c:copy", " e:export", "esc:back"}},
+		{"detail", loadedDetail(), []string{"tab:associations", "e:edit", "D:delete", "y:copy id", "ctrl+e:export", "ctrl+o:back", "F1:help"}, []string{"E:edit", "d:delete", "c:copy", " e:export"}},
+		// Not migrated yet: the legacy HelpKeys string is ignored, only shell keys show.
+		{"recipes", NewRecipeListScreen(), []string{"ctrl+o:back", "H:home", "q:quit", "F1:help"}, []string{"n:new", "e:edit"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			app := tui.NewApp(NewHomeScreen(nil), mdmTestSession())
 			app.Update(tea.WindowSizeMsg{Width: 200, Height: 40})
 			app.Update(tui.PushScreenMsg{Screen: tc.screen})
+			if l, ok := tc.screen.(*ListScreen); ok {
+				l.loading = false // Init started a fetch that never completes here
+			}
 			got := app.View()
+			foot := got[strings.LastIndex(got, "\n")+1:]
 			for _, w := range tc.want {
-				if !strings.Contains(got, w) {
-					t.Errorf("footer lacks %q:\n%s", w, got[strings.LastIndex(got, "\n")+1:])
+				if !strings.Contains(foot, w) {
+					t.Errorf("footer lacks %q: %s", w, foot)
+				}
+			}
+			for _, w := range tc.not {
+				if strings.Contains(" "+foot, w) {
+					t.Errorf("footer has stale %q: %s", w, foot)
 				}
 			}
 		})

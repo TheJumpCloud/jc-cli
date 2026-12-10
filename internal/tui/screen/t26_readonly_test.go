@@ -60,7 +60,7 @@ func TestT26ReadOnlyUsersListAndDetail(t *testing.T) {
 		if v := d.View(); !strings.Contains(v, `Write blocked by profile "reader"`) || strings.Contains(v, "New Users") {
 			t.Fatalf("n should warn naming the profile and stay on the list:\n%s", v)
 		}
-		d.Key("c") // local op still works
+		d.Key("y") // local op still works
 		d.Settle()
 		if len(e.Clipboard) != 1 {
 			t.Fatalf("copy id must still work, clipboard=%v", e.Clipboard)
@@ -70,7 +70,7 @@ func TestT26ReadOnlyUsersListAndDetail(t *testing.T) {
 		d.Send(tui.PushScreenMsg{Screen: NewDetailScreen(entry, "5f1b2c3d4e5f6a7b8c000001", "user01")})
 		d.Settle()
 		e.Clipboard = nil
-		if f := t26Foot(d); strings.Contains(f, "E:edit") || strings.Contains(f, "d:delete") || !strings.Contains(f, "c:copy id") {
+		if f := t26Foot(d); strings.Contains(f, "e:edit") || strings.Contains(f, "D:delete") || !strings.Contains(f, "y:copy id") {
 			t.Fatalf("read_only detail footer wrong: %q", f)
 		}
 		for _, r := range uxProbeHints(e, func(e *uxEnv, w, h int) *uxDriver {
@@ -79,11 +79,11 @@ func TestT26ReadOnlyUsersListAndDetail(t *testing.T) {
 			d.Settle()
 			return d
 		}, size[0], size[1]) {
-			if r.Key == "E" || r.Key == "d" {
+			if r.Key == "e" || r.Key == "D" {
 				t.Errorf("write key %q advertised under read_only", r.Key)
 			}
 		}
-		for _, k := range []string{"d", "E"} {
+		for _, k := range []string{"D", "e", "E"} {
 			d.Key(k)
 			d.Settle()
 			v := d.View()
@@ -92,8 +92,8 @@ func TestT26ReadOnlyUsersListAndDetail(t *testing.T) {
 			}
 		}
 		e.Clipboard = nil
-		d.Key("c")
-		d.Key("e", "j") // export JSON to clipboard is local
+		d.Key("y")
+		d.Key("ctrl+e", "j") // export JSON to clipboard is local
 		d.Settle()
 		if len(e.Clipboard) != 2 {
 			t.Errorf("copy and clipboard export must still work, clipboard=%d", len(e.Clipboard))
@@ -146,7 +146,7 @@ func TestT26DetailDeletePromptSurvivesFlash(t *testing.T) {
 	d := t26Mount(e, NewListScreen(entry), 80, 24, t26Session(""))
 	d.Send(tui.PushScreenMsg{Screen: NewDetailScreen(entry, "5f1b2c3d4e5f6a7b8c000001", "user01")})
 	d.Settle()
-	d.Key("d")
+	d.Key("D")
 	prompt := `Delete "user01"`
 	if !strings.Contains(d.View(), prompt) {
 		t.Fatalf("no delete prompt:\n%s", d.View())

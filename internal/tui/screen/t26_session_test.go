@@ -22,8 +22,8 @@ func TestRegistryPathHiddenAndBlocked(t *testing.T) {
 		key    string
 		hints  string
 		update func(tea.Msg) (tea.Model, tea.Cmd)
-	}{{"n", l.HelpKeys(), l.Update}, {"E", d.HelpKeys(), d.Update}, {"d", d.HelpKeys(), d.Update}} {
-		if strings.Contains(tc.hints, tc.key+":") {
+	}{{"n", l.HelpKeys(), l.Update}, {"e", d.HelpKeys(), d.Update}, {"E", d.HelpKeys(), d.Update}, {"D", d.HelpKeys(), d.Update}} {
+		if strings.Contains(tc.hints, "n:new") || strings.Contains(tc.hints, "e:edit") || strings.Contains(tc.hints, "D:delete") {
 			t.Fatalf("%s advertised: %s", tc.key, tc.hints)
 		}
 		_, cmd := tc.update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune(tc.key)})
@@ -45,7 +45,7 @@ func TestSessionEmptyProfileHidesHints(t *testing.T) {
 	d := NewDetailScreen(e, "id", "name")
 	d.SetSession(s)
 	d.data = []byte(`{}`)
-	if l.HelpKeys() != "" || strings.Contains(d.HelpKeys(), "E:edit") || strings.Contains(d.HelpKeys(), "d:delete") {
+	if strings.Contains(l.HelpKeys(), "n:new") || strings.Contains(d.HelpKeys(), "e:edit") || strings.Contains(d.HelpKeys(), "D:delete") {
 		t.Fatal("write hints shown without profile")
 	}
 }

@@ -65,3 +65,13 @@ func TestHelpScreen_IgnoresOtherKeys(t *testing.T) {
 		t.Error("j key should not produce a command on help screen")
 	}
 }
+
+func TestHelpScreen_F1Pops(t *testing.T) {
+	_, cmd := NewHelpScreen().Update(tea.KeyMsg{Type: tea.KeyF1})
+	if cmd == nil {
+		t.Fatal("F1 should close the fallback help like ?")
+	}
+	if _, ok := cmd().(tui.PopScreenMsg); !ok {
+		t.Fatalf("expected PopScreenMsg, got %T", cmd())
+	}
+}

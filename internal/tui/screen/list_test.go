@@ -172,7 +172,7 @@ func TestListScreen_CopyIDProducesFlash(t *testing.T) {
 	})
 
 	// Press 'c' to copy.
-	_, cmd := ls.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("c")})
+	_, cmd := ls.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("y")})
 	if cmd == nil {
 		t.Fatal("'c' should return a command")
 	}
@@ -207,7 +207,7 @@ func TestListScreen_CopyNoRowsIsNoop(t *testing.T) {
 	ls := NewListScreen(entry)
 	ls.Update(tea.WindowSizeMsg{Width: 120, Height: 40})
 
-	_, cmd := ls.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("c")})
+	_, cmd := ls.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("y")})
 	if cmd != nil {
 		t.Error("copy with no rows should be nil")
 	}
@@ -244,7 +244,7 @@ func TestListScreen_CopyPivotField(t *testing.T) {
 		Generation:  gen,
 	})
 
-	_, cmd := ls.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("c")})
+	_, cmd := ls.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("y")})
 	if cmd == nil {
 		t.Fatal("copy should return a command for pivot field")
 	}
@@ -336,7 +336,7 @@ func TestListScreen_ExportModeToggle(t *testing.T) {
 	})
 
 	// Press 'e' to enter export mode.
-	ls.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("e")})
+	ls.Update(tea.KeyMsg{Type: tea.KeyCtrlE})
 	if !ls.exporting {
 		t.Error("expected exporting to be true after 'e'")
 	}
@@ -379,7 +379,7 @@ func TestListScreen_ExportJSON(t *testing.T) {
 	})
 
 	// Press 'e' then 'j' to export JSON to clipboard.
-	ls.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("e")})
+	ls.Update(tea.KeyMsg{Type: tea.KeyCtrlE})
 	_, cmd := ls.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("j")})
 	if cmd == nil {
 		t.Fatal("expected command from 'j' export")
@@ -418,7 +418,7 @@ func TestListScreen_ExportNoRowsIsNoop(t *testing.T) {
 	ls.Update(tea.WindowSizeMsg{Width: 120, Height: 40})
 
 	// Press 'e' with no rows — should not enter export mode.
-	ls.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("e")})
+	ls.Update(tea.KeyMsg{Type: tea.KeyCtrlE})
 	if ls.exporting {
 		t.Error("should not enter export mode with no rows")
 	}

@@ -18,7 +18,7 @@ func (h *HelpScreen) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case tea.WindowSizeMsg:
 		h.modal.Width, h.modal.Height = msg.Width, msg.Height
 	case tea.KeyMsg:
-		if key.Matches(msg, tui.GlobalKeyMap.Back) || key.Matches(msg, tui.GlobalKeyMap.Help) {
+		if key.Matches(msg, tui.GlobalKeyMap.Back) || key.Matches(msg, tui.ContractKeyMap.Help) {
 			return h, func() tea.Msg { return tui.PopScreenMsg{} }
 		}
 		h.modal.Update(msg)

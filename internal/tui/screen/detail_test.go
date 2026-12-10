@@ -458,7 +458,7 @@ func TestDetailScreen_ExportModeToggle(t *testing.T) {
 	d.Update(tea.WindowSizeMsg{Width: 80, Height: 40})
 
 	// Press 'e' to enter export mode.
-	d.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("e")})
+	d.Update(tea.KeyMsg{Type: tea.KeyCtrlE})
 	if !d.exporting {
 		t.Error("expected exporting to be true after 'e'")
 	}
@@ -481,7 +481,7 @@ func TestDetailScreen_ExportJSONToClipboard(t *testing.T) {
 	d.Update(tea.WindowSizeMsg{Width: 80, Height: 40})
 
 	// Press 'e' then 'j' to export JSON to clipboard.
-	d.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("e")})
+	d.Update(tea.KeyMsg{Type: tea.KeyCtrlE})
 	_, cmd := d.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("j")})
 	if cmd == nil {
 		t.Fatal("expected command from 'j' export")
@@ -508,7 +508,7 @@ func TestDetailScreen_ExportNoDataIsNoop(t *testing.T) {
 	d.Update(tea.WindowSizeMsg{Width: 80, Height: 40})
 
 	// Press 'e' with no data — should not enter export mode.
-	d.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("e")})
+	d.Update(tea.KeyMsg{Type: tea.KeyCtrlE})
 	if d.exporting {
 		t.Error("should not enter export mode with no data")
 	}
@@ -524,7 +524,7 @@ func TestDetailScreen_CopyIDProducesFlash(t *testing.T) {
 	d.data = json.RawMessage(`{"_id":"abc123def456abc123def456","username":"john"}`)
 	d.Update(tea.WindowSizeMsg{Width: 80, Height: 40})
 
-	_, cmd := d.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("c")})
+	_, cmd := d.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("y")})
 	if cmd == nil {
 		t.Fatal("'c' should return a command")
 	}
@@ -571,7 +571,7 @@ func TestDetailScreen_DeleteConfirm(t *testing.T) {
 	d.Update(tea.WindowSizeMsg{Width: 80, Height: 40})
 
 	// Press 'd' to enter confirmation mode.
-	d.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("d")})
+	d.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("D")})
 	if !d.confirming {
 		t.Error("expected confirming to be true after 'd'")
 	}
@@ -589,7 +589,7 @@ func TestDetailScreen_DeleteCancel(t *testing.T) {
 	d.Update(tea.WindowSizeMsg{Width: 80, Height: 40})
 
 	// Press 'd' to enter confirmation, then 'n' to cancel.
-	d.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("d")})
+	d.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("D")})
 	d.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("n")})
 	if d.confirming {
 		t.Error("expected confirming to be false after cancellation")
@@ -610,7 +610,7 @@ func TestDetailScreen_DeleteNoVerb(t *testing.T) {
 	d.data = json.RawMessage(`{"id":"abc123def456abc123def456","name":"My Template"}`)
 	d.Update(tea.WindowSizeMsg{Width: 80, Height: 40})
 
-	d.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("d")})
+	d.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("D")})
 	if d.confirming {
 		t.Error("should not enter confirming for resource without delete verb")
 	}
@@ -622,7 +622,7 @@ func TestDetailScreen_DeleteSuccess(t *testing.T) {
 	d.Update(tea.WindowSizeMsg{Width: 80, Height: 40})
 
 	// Enter confirmation and confirm.
-	d.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("d")})
+	d.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("D")})
 	d.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("y")})
 	gen := d.deleteGen
 
@@ -645,7 +645,7 @@ func TestDetailScreen_DeleteError(t *testing.T) {
 	d.Update(tea.WindowSizeMsg{Width: 80, Height: 40})
 
 	// Enter confirmation and confirm.
-	d.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("d")})
+	d.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("D")})
 	d.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("y")})
 	gen := d.deleteGen
 
@@ -668,7 +668,7 @@ func TestDetailScreen_EditPushesForm(t *testing.T) {
 	d.data = json.RawMessage(`{"_id":"abc123def456abc123def456","username":"alice","email":"alice@example.com"}`)
 	d.Update(tea.WindowSizeMsg{Width: 80, Height: 40})
 
-	_, cmd := d.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("E")})
+	_, cmd := d.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("e")})
 	if cmd == nil {
 		t.Fatal("expected command from 'E'")
 	}
@@ -702,9 +702,12 @@ func TestDetailScreen_EditNoVerb(t *testing.T) {
 	d.data = json.RawMessage(`{"id":"abc123def456abc123def456","name":"My Template"}`)
 	d.Update(tea.WindowSizeMsg{Width: 80, Height: 40})
 
-	_, cmd := d.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("E")})
+	// e has no edit here; it only teaches that export moved to ctrl+e.
+	_, cmd := d.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("e")})
 	if cmd != nil {
-		t.Error("should not push form for resource without update verb")
+		if f, ok := cmd().(tui.FlashMsg); !ok || !strings.Contains(f.Text, "ctrl+e") {
+			t.Errorf("e without an update verb must only teach, got %#v", cmd())
+		}
 	}
 }
 
@@ -712,7 +715,7 @@ func TestDetailScreen_EditNoDataIsNoop(t *testing.T) {
 	d := NewDetailScreen(testUserEntry(), "abc123def456abc123def456", "alice")
 	d.Update(tea.WindowSizeMsg{Width: 80, Height: 40})
 
-	_, cmd := d.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("E")})
+	_, cmd := d.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("e")})
 	if cmd != nil {
 		t.Error("should not push form when data is nil")
 	}

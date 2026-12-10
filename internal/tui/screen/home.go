@@ -6,6 +6,8 @@ import (
 
 	"github.com/TheJumpCloud/jc-cli/internal/config"
 	"github.com/TheJumpCloud/jc-cli/internal/tui"
+	"github.com/TheJumpCloud/jc-cli/internal/tui/binding"
+	"github.com/TheJumpCloud/jc-cli/internal/tui/component"
 	"github.com/TheJumpCloud/jc-cli/internal/tui/style"
 	"github.com/charmbracelet/bubbles/key"
 	"github.com/charmbracelet/bubbles/textinput"
@@ -209,6 +211,9 @@ func (h *HomeScreen) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return h, nil
 
 	case tea.KeyMsg:
+		if cmd, ok := tui.BindingMap(h.Bindings()).Dispatch(msg); ok {
+			return h, cmd
+		}
 		if h.filtering {
 			return h.updateFilterMode(msg)
 		}
@@ -216,6 +221,34 @@ func (h *HomeScreen) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	}
 
 	return h, nil
+}
+
+// Bindings are the actions for the current mode. While filtering, typed text
+// owns every other key, so only enter and esc are bound.
+func (h *HomeScreen) Bindings() []binding.Binding {
+	fwdGrid := func(m tea.KeyMsg) func() tea.Cmd {
+		return func() tea.Cmd { _, cmd := h.updateGridMode(m); return cmd }
+	}
+	fwdFilter := func(m tea.KeyMsg) func() tea.Cmd {
+		return func() tea.Cmd { _, cmd := h.updateFilterMode(m); return cmd }
+	}
+	hasEntries := func() bool { return len(h.filtered) > 0 }
+	if h.filtering {
+		return []binding.Binding{
+			adv(groupNav, 90, "enter", "open", []string{"enter"}, fwdFilter(tea.KeyMsg{Type: tea.KeyEnter}), hasEntries),
+			adv(groupNav, 80, "esc", "clear filter", []string{"esc"}, fwdFilter(tea.KeyMsg{Type: tea.KeyEsc}), nil),
+		}
+	}
+	return []binding.Binding{
+		adv(groupNav, 90, "enter", "open", []string{"enter"}, fwdGrid(tea.KeyMsg{Type: tea.KeyEnter}), hasEntries),
+		adv(groupNav, 80, "/", "filter", []string{"/"}, fwdGrid(keyRune('/')), nil),
+		adv(groupAct, 70, "b", "bookmark", []string{"b"}, fwdGrid(keyRune('b')), hasEntries),
+		// d opened the dashboard before F2; it still does, and says where it went.
+		hid(func() tea.Cmd {
+			return tea.Sequence(flashCmd("Dashboard moved to F2", component.Warn),
+				func() tea.Msg { return tui.PushScreenMsg{Screen: NewDashboardScreen()} })
+		}, nil, "d"),
+	}
 }
 
 // updateFilterMode handles key events during filter mode (single-column flat cursor).
@@ -277,12 +310,12 @@ func (h *HomeScreen) updateGridMode(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		if h.gridCur.row < len(items)-1 {
 			h.gridCur.row++
 		}
-	case msg.Type == tea.KeyLeft:
+	case msg.Type == tea.KeyLeft || msg.String() == "h":
 		if h.gridCur.col > 0 {
 			h.gridCur.col--
 			h.clampGridCursor()
 		}
-	case msg.Type == tea.KeyRight:
+	case msg.Type == tea.KeyRight || msg.String() == "l":
 		if h.gridCur.col < h.columns-1 {
 			h.gridCur.col++
 			h.clampGridCursor()
@@ -297,10 +330,6 @@ func (h *HomeScreen) updateGridMode(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		h.inBookmarks = false
 		h.filter.Focus()
 		return h, h.filter.Focus()
-	case msg.String() == "d":
-		return h, func() tea.Msg {
-			return tui.PushScreenMsg{Screen: NewDashboardScreen()}
-		}
 	case msg.String() == "b":
 		return h, h.toggleBookmarkGrid()
 	case key.Matches(msg, tui.NavKeyMap.Top):
@@ -341,10 +370,6 @@ func (h *HomeScreen) updateBookmarksNavigation(msg tea.KeyMsg, bmEntries []tui.R
 		h.inBookmarks = false
 		h.filter.Focus()
 		return h, h.filter.Focus()
-	case msg.String() == "d":
-		return h, func() tea.Msg {
-			return tui.PushScreenMsg{Screen: NewDashboardScreen()}
-		}
 	case msg.String() == "b":
 		if h.cursor < len(bmEntries) {
 			entry := bmEntries[h.cursor]
@@ -520,7 +545,9 @@ func (h *HomeScreen) toggleBookmarkFor(resourceKey, displayName string) tea.Cmd 
 	for k := range h.bookmarks {
 		keys = append(keys, k)
 	}
-	_ = bookmarkSaver(keys)
+	if err := bookmarkSaver(keys); err != nil {
+		return flashCmd("Could not save bookmark: "+cleanText(err.Error()), component.Error)
+	}
 
 	return func() tea.Msg { return tui.FlashMsg{Text: flashText} }
 }

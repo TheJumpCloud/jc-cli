@@ -340,7 +340,7 @@ func (a *App) busy() bool {
 
 func (a *App) footerView() string {
 	bar := a.statusBar
-	bar.Loading = a.busy()
+	// Activity shows in the header; the footer keeps its keys so a slow screen can still be left.
 	bar.Width = a.width
 	bar.Breadcrumbs = nil
 	bar.Confirm = confirming(a.nav.Current())

@@ -12,6 +12,7 @@ import (
 	"github.com/TheJumpCloud/jc-cli/internal/filter"
 	"github.com/TheJumpCloud/jc-cli/internal/output"
 	"github.com/TheJumpCloud/jc-cli/internal/tui"
+	"github.com/TheJumpCloud/jc-cli/internal/tui/binding"
 	"github.com/TheJumpCloud/jc-cli/internal/tui/component"
 	"github.com/TheJumpCloud/jc-cli/internal/tui/fetch"
 	"github.com/TheJumpCloud/jc-cli/internal/tui/session"
@@ -218,27 +219,17 @@ func (l *ListScreen) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return l, nil
 
 	case tea.KeyMsg:
-		// When filter bar has focus, delegate to it.
-		if l.filterBar.Focused() {
+		if cmd, ok := tui.BindingMap(l.Bindings()).Dispatch(msg); ok {
+			return l, cmd
+		}
+		switch {
+		case l.filterBar.Focused():
 			var cmd tea.Cmd
 			l.filterBar, cmd = l.filterBar.Update(msg)
 			return l, cmd
-		}
-
-		// Export mode: intercept format keys or cancel.
-		if l.exporting {
-			return l, l.handleExportKey(msg)
-		}
-
-		switch {
-		case key.Matches(msg, tui.GlobalKeyMap.Back):
-			// If filters active, clear them first.
-			if len(l.filterBar.Filters()) > 0 || l.filterBar.SearchTerm() != "" {
-				l.filterBar.ClearFilters()
-				return l, l.fetchData()
-			}
-			return l, func() tea.Msg { return tui.PopScreenMsg{} }
-
+		case l.exporting:
+			l.exporting = false // any other key cancels the format prompt
+			return l, nil
 		case key.Matches(msg, tui.NavKeyMap.Up):
 			l.table.MoveCursor(-1)
 		case key.Matches(msg, tui.NavKeyMap.Down):
@@ -247,76 +238,140 @@ func (l *ListScreen) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			l.table.GoToTop()
 		case key.Matches(msg, tui.NavKeyMap.Bottom):
 			l.table.GoToBottom()
-
-		case key.Matches(msg, tui.NavKeyMap.Enter):
-			return l, l.openDetail()
-
-		case key.Matches(msg, tui.ListKeyMap.Filter):
-			l.filterBar.Focus()
-			return l, nil
-
-		case key.Matches(msg, tui.ListKeyMap.Sort):
-			l.cycleSort()
-			if !l.entry.Schema.SortSupport {
-				l.table.Rows = sortLocally(l.table.Rows, l.table.SortField, l.table.SortDesc)
-				return l, nil
-			}
-			return l, l.fetchData()
-
-		case key.Matches(msg, tui.ListKeyMap.SortDir):
-			l.table.SortDesc = !l.table.SortDesc
-			if !l.entry.Schema.SortSupport {
-				l.table.Rows = sortLocally(l.table.Rows, l.table.SortField, l.table.SortDesc)
-				return l, nil
-			}
-			return l, l.fetchData()
-
-		case key.Matches(msg, tui.ListKeyMap.Refresh):
-			l.fetcher.Cache.InvalidateResource(l.entry.Key)
-			return l, l.fetchData()
-
-		case key.Matches(msg, tui.ListKeyMap.AllFields):
-			l.toggleAllFields()
-
-		case key.Matches(msg, tui.ListKeyMap.Copy):
-			return l, l.copySelectedID()
-
-		case key.Matches(msg, tui.ListKeyMap.Export):
-			if len(l.table.Rows) > 0 {
-				l.exporting = true
-			}
-
-		case msg.String() == "n":
-			if l.entry.Key != "workflow-templates" && !hasVerb(l.entry.Schema.Verbs, "create") {
-				return l, nil
-			}
-			if !writable(l.session) {
-				return l, writeBlockedFlash(l.session, "")
-			}
-			// Workflow templates are list/get, so the generic create form
-			// does not apply — but "new" should still mean new here. Starting
-			// from the catalog without picking a template authors from a
-			// scaffold instead. Opening a template first and pressing n there
-			// seeds the same flow from that template.
-			if l.entry.Key == "workflow-templates" {
-				return l, func() tea.Msg {
-					return tui.PushScreenMsg{Screen: NewBlankWorkflowAuthoringScreen()}
-				}
-			}
-			if !registryWriteAvailable(l.session, l.entry, "create") {
-				return l, writeBlockedFlash(l.session, "no authorizable CLI path for create")
-			}
-			if hasVerb(l.entry.Schema.Verbs, "create") {
-				form := NewFormScreen(l.entry, "create", nil)
-				form.SetFetcher(l.fetcher)
-				return l, func() tea.Msg {
-					return tui.PushScreenMsg{Screen: form}
-				}
-			}
 		}
 	}
 
 	return l, nil
+}
+
+// goBack clears active filters first, then leaves the list.
+func (l *ListScreen) goBack() tea.Cmd {
+	if len(l.filterBar.Filters()) > 0 || l.filterBar.SearchTerm() != "" {
+		l.filterBar.ClearFilters()
+		return l.fetchData()
+	}
+	return popCmd()
+}
+
+func (l *ListScreen) resort(desc bool) tea.Cmd {
+	if desc {
+		l.table.SortDesc = !l.table.SortDesc
+	} else {
+		l.cycleSort()
+	}
+	if !l.entry.Schema.SortSupport {
+		l.table.Rows = sortLocally(l.table.Rows, l.table.SortField, l.table.SortDesc)
+		return nil
+	}
+	return l.fetchData()
+}
+
+// create opens the create form. Every refusal explains itself.
+func (l *ListScreen) create() tea.Cmd {
+	if l.entry.Key != "workflow-templates" && !hasVerb(l.entry.Schema.Verbs, "create") {
+		return nil
+	}
+	if !writable(l.session) {
+		return writeBlockedFlash(l.session, "")
+	}
+	// Workflow templates are list/get, so the generic create form
+	// does not apply, but "new" should still mean new here. Starting
+	// from the catalog without picking a template authors from a
+	// scaffold instead. Opening a template first and pressing n there
+	// seeds the same flow from that template.
+	if l.entry.Key == "workflow-templates" {
+		return func() tea.Msg { return tui.PushScreenMsg{Screen: NewBlankWorkflowAuthoringScreen()} }
+	}
+	if !registryWriteAvailable(l.session, l.entry, "create") {
+		return writeBlockedFlash(l.session, "no authorizable CLI path for create")
+	}
+	form := NewFormScreen(l.entry, "create", nil)
+	form.SetFetcher(l.fetcher)
+	return func() tea.Msg { return tui.PushScreenMsg{Screen: form} }
+}
+
+func (l *ListScreen) cliView() CLIView {
+	return CLIView{
+		Key: l.entry.Key, Filters: l.filterBar.Filters(), Search: l.filterBar.SearchTerm(),
+		Sort: l.sortString(), Profile: profileOf(l.session),
+	}
+}
+
+// Busy lights the header activity indicator while rows are loading.
+func (l *ListScreen) Busy() bool { return l.loading }
+
+// SafeToLeave: a list only reads, so leaving mid-load just drops the result.
+func (l *ListScreen) SafeToLeave() bool { return true }
+
+// Bindings are the actions for the current mode; footer, help and dispatch
+// all read this one list.
+func (l *ListScreen) Bindings() []binding.Binding {
+	switch {
+	case l.filterBar.Focused():
+		fwd := func(m tea.KeyMsg) func() tea.Cmd {
+			return func() tea.Cmd {
+				var cmd tea.Cmd
+				l.filterBar, cmd = l.filterBar.Update(m)
+				return cmd
+			}
+		}
+		return []binding.Binding{
+			adv(groupAct, 90, "enter", "apply", []string{"enter"}, fwd(tea.KeyMsg{Type: tea.KeyEnter}), nil),
+			adv(groupAct, 80, "esc", "done", []string{"esc"}, fwd(tea.KeyMsg{Type: tea.KeyEsc}), nil),
+		}
+	case l.exporting:
+		exp := func(r rune) func() tea.Cmd { return func() tea.Cmd { return l.handleExportKey(keyRune(r)) } }
+		return []binding.Binding{
+			adv(groupAct, 90, "j", "json clipboard", []string{"j"}, exp('j'), nil),
+			adv(groupAct, 80, "c", "csv file", []string{"c"}, exp('c'), nil),
+			adv(groupAct, 70, "J", "json file", []string{"J"}, exp('J'), nil),
+			adv(groupAct, 60, "esc", "cancel", []string{"esc"}, func() tea.Cmd { l.exporting = false; return nil }, nil),
+		}
+	}
+	rows := func() bool { return len(l.table.Rows) > 0 }
+	filtered := len(l.filterBar.Filters()) > 0 || l.filterBar.SearchTerm() != ""
+	sortable := len(l.entry.Schema.SortFields) > 0
+	newDesc := "new"
+	if l.entry.Key == "workflow-templates" {
+		newDesc = "new workflow"
+	}
+	createKnown := l.entry.Key == "workflow-templates" || hasVerb(l.entry.Schema.Verbs, "create")
+	createOK := createKnown && writable(l.session) &&
+		(l.entry.Key == "workflow-templates" || registryWriteAvailable(l.session, l.entry, "create"))
+	openDesc := "open"
+	if l.onSelect != nil {
+		openDesc = "select"
+	}
+	line, cliOK := cliLine(l.cliView())
+
+	bs := []binding.Binding{
+		adv(groupNav, 90, "enter", openDesc, []string{"enter"}, l.openDetail, func() bool { return !l.loading && rows() }),
+		adv(groupNav, 80, "/", "filter", []string{"/"}, func() tea.Cmd { l.filterBar.Focus(); return nil }, nil),
+		adv(groupNav, 78, "esc", "clear filter", []string{"esc"}, l.goBack, func() bool { return filtered }),
+		hid(l.goBack, func() bool { return !filtered }, "esc"),
+		adv(groupAct, 70, "s", "sort", []string{"s"}, func() tea.Cmd { return l.resort(false) }, func() bool { return sortable }),
+		hid(func() tea.Cmd { return l.resort(true) }, func() bool { return sortable }, "S"),
+		adv(groupAct, 75, "n", newDesc, []string{"n"}, l.create, func() bool { return createOK }),
+		hid(l.create, func() bool { return createKnown && !createOK }, "n"),
+		adv(groupAct, 60, "y", "copy id", []string{"y"}, l.copySelectedID, rows),
+		hid(func() tea.Cmd {
+			cmd := l.copySelectedID()
+			if cmd == nil {
+				return nil
+			}
+			f := cmd().(tui.FlashMsg)
+			return aliasFlash(f, "Copy ID moved to y")
+		}, rows, "c"),
+		adv(groupAct, 7, "Y", "copy CLI", []string{"Y"}, func() tea.Cmd { return copyCLI(line) }, func() bool { return cliOK }),
+		adv(groupAct, 8, "ctrl+e", "export", []string{"ctrl+e"}, func() tea.Cmd { l.exporting = true; return nil }, rows),
+		hid(teach("Export moved to ctrl+e"), nil, "e"),
+		adv(groupAct, 6, "r", "refresh", []string{"r"}, func() tea.Cmd {
+			l.fetcher.Cache.InvalidateResource(l.entry.Key)
+			return l.fetchData()
+		}, nil),
+		adv(groupAct, 5, "a", "all fields", []string{"a"}, func() tea.Cmd { l.toggleAllFields(); return nil }, func() bool { return len(l.entry.Schema.Fields) > 0 && rows() }),
+	}
+	return bs
 }
 
 func (l *ListScreen) openDetail() tea.Cmd {
@@ -363,23 +418,8 @@ func (l *ListScreen) openDetail() tea.Cmd {
 	}
 }
 
-// HelpKeys advertises this list's own keys in the status bar. n has always
-// worked on any list with the create verb, and was never shown anywhere.
-func (l *ListScreen) HelpKeys() string {
-	if l.exporting {
-		return "j:json clipboard  c:csv file  J:json file"
-	}
-	if !writable(l.session) {
-		return ""
-	}
-	var keys []string
-	if l.entry.Key == "workflow-templates" {
-		keys = append(keys, "n:new workflow")
-	} else if registryWriteAvailable(l.session, l.entry, "create") {
-		keys = append(keys, "n:new")
-	}
-	return strings.Join(keys, "  ")
-}
+// HelpKeys is the footer projection of Bindings ("key:action" pairs).
+func (l *ListScreen) HelpKeys() string { return hints(l.Bindings()) }
 
 // Confirming reports the export format prompt, which owns the next key.
 func (l *ListScreen) Confirming() bool { return l.exporting }
@@ -557,10 +597,4 @@ func (l *ListScreen) View() string {
 	}
 
 	return sb.String()
-}
-
-// StandardKeys lists the standard keys this screen handles (see
-// tui.StandardKeysProvider).
-func (*ListScreen) StandardKeys() string {
-	return "/:filter  s:sort  c:copy id  e:export  a:all fields  r:refresh"
 }

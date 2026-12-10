@@ -88,7 +88,7 @@ func TestEventDetailScreen_CopyJSON(t *testing.T) {
 	e := NewEventDetailScreen(testEvent)
 	e.Update(tea.WindowSizeMsg{Width: 80, Height: 40})
 
-	_, cmd := e.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("c")})
+	_, cmd := e.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("y")})
 	if cmd == nil {
 		t.Fatal("c should produce a command")
 	}
@@ -112,10 +112,10 @@ func TestEventDetailScreen_ExportMode(t *testing.T) {
 	e := NewEventDetailScreen(testEvent)
 	e.Update(tea.WindowSizeMsg{Width: 80, Height: 40})
 
-	// Press e to enter export mode.
-	e.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("e")})
+	// Press ctrl+e to enter export mode.
+	e.Update(tea.KeyMsg{Type: tea.KeyCtrlE})
 	if !e.exporting {
-		t.Error("e should enter export mode")
+		t.Error("ctrl+e should enter export mode")
 	}
 
 	view := e.View()
@@ -134,10 +134,16 @@ func TestEventDetailScreen_HelpLine(t *testing.T) {
 	e := NewEventDetailScreen(testEvent)
 	e.Update(tea.WindowSizeMsg{Width: 80, Height: 40})
 
-	view := e.View()
-	for _, hint := range []string{"esc:back", "c:copy", "e:export", "x:explain"} {
-		if !strings.Contains(view, hint) {
-			t.Errorf("view should contain help hint %q", hint)
+	// Keys live in the footer (Bindings), not in a duplicate line of the body.
+	got := hints(e.Bindings())
+	for _, hint := range []string{"y:copy JSON", "ctrl+e:export", "x:explain"} {
+		if !strings.Contains(got, hint) {
+			t.Errorf("bindings should advertise %q, got %q", hint, got)
+		}
+	}
+	for _, old := range []string{" c:copy", " e:export", "esc:back"} {
+		if strings.Contains(" "+got, old) || strings.Contains(e.View(), old) {
+			t.Errorf("stale hint %q still shown", old)
 		}
 	}
 }

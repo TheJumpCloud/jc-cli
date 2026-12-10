@@ -96,7 +96,12 @@ func (h *HelpModal) View() string {
 		visible = append(visible, "")
 	}
 	if height > 1 {
-		visible = append(visible, ansi.Truncate("Esc: close  Up/Down: scroll", width, ""))
+		// Scrolling is only offered when there is something to scroll to.
+		hint := "Esc: close"
+		if len(lines) > bodyHeight {
+			hint += "  Up/Down: scroll"
+		}
+		visible = append(visible, ansi.Truncate(hint, width, ""))
 	}
 	return lipgloss.Place(h.Width, h.Height, lipgloss.Center, lipgloss.Center, strings.Join(visible, "\n"))
 }

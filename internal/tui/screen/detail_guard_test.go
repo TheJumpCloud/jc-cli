@@ -25,13 +25,15 @@ func TestDetailPromptVisibility(t *testing.T) {
 					d.SetSession(session.New(session.Options{Profile: "test", Lookup: func(string) (string, bool) { return "destructive", true }}))
 					d.data = json.RawMessage(`{"name":"alice"}`)
 					d.assocTargets = []string{"user_group"}
-					d.activeTab = tab
 					d.Update(tea.WindowSizeMsg{Width: size[0], Height: size[1]})
+					// The prompts open from the Fields tab (D on Associations never deletes);
+					// the tab is then forced to check that the prompt is visible on both.
 					if prompt == "delete" {
-						d.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("d")})
+						d.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("D")})
 					} else {
-						d.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("e")})
+						d.Update(tea.KeyMsg{Type: tea.KeyCtrlE})
 					}
+					d.activeTab = tab
 					view := d.View()
 					want := "Export:"
 					if prompt == "delete" {
@@ -58,18 +60,22 @@ func TestDetailDeleteRequiresSessionAndTypedName(t *testing.T) {
 	d := NewDetailScreen(tui.ResourceEntry{Key: "users", Schema: schema.ResourceSchema{Verbs: []string{"delete"}}}, "id", "alice")
 	d.data = json.RawMessage(`{}`)
 	key := func(s string) tea.KeyMsg { return tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune(s)} }
-	d.Update(key("d"))
+	d.Update(key("D"))
 	if d.confirming {
 		t.Fatal("missing session allowed delete")
 	}
 	d.SetSession(session.New(session.Options{Profile: "test", Lookup: func(string) (string, bool) { return "destructive", true }}))
-	d.Update(key("d"))
+	d.Update(key("D"))
 	d.Update(key("y"))
 	if d.deleteTyped || !d.confirming {
 		t.Fatal("naked y confirmed delete")
 	}
 	d.Update(tea.KeyMsg{Type: tea.KeyEsc})
 	d.Update(key("d"))
+	if d.confirming {
+		t.Fatal("legacy d must only teach, never start a delete")
+	}
+	d.Update(key("D"))
 	d.Update(key("alice"))
 	d.Update(tea.KeyMsg{Type: tea.KeyEnter})
 	if !d.deleteTyped {

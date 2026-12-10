@@ -761,7 +761,7 @@ var uxNamedKeys = map[string]tea.KeyType{
 	"enter": tea.KeyEnter, "esc": tea.KeyEsc, "tab": tea.KeyTab, "shift+tab": tea.KeyShiftTab,
 	"up": tea.KeyUp, "down": tea.KeyDown, "left": tea.KeyLeft, "right": tea.KeyRight,
 	"pgup": tea.KeyPgUp, "pgdown": tea.KeyPgDown, "home": tea.KeyHome, "end": tea.KeyEnd,
-	"backspace": tea.KeyBackspace, "delete": tea.KeyDelete, "space": tea.KeySpace,
+	"backspace": tea.KeyBackspace, "delete": tea.KeyDelete, "space": tea.KeySpace, "f1": tea.KeyF1, "f2": tea.KeyF2,
 }
 
 func uxKeyMsg(t *testing.T, name string) tea.KeyMsg {
@@ -819,7 +819,7 @@ func uxAnalyze(view string, w, h int) uxFrame {
 		if cw := ansi.StringWidth(l); cw > f.Widest {
 			f.Widest = cw
 		}
-		if t := strings.TrimSpace(ansi.Strip(l)); t != "" && strings.Trim(t, "─") == "" {
+		if t := strings.TrimSpace(ansi.Strip(l)); t != "" && strings.Trim(t, "─-") == "" {
 			f.FooterLines = len(lines) - 1 - i
 		}
 	}
@@ -856,7 +856,7 @@ func (d *uxDriver) Frame() uxFrame { return uxAnalyze(d.View(), d.w, d.h) }
 func uxFooter(view string) string {
 	lines := strings.Split(ansi.Strip(view), "\n")
 	for i := len(lines) - 1; i >= 0; i-- {
-		if t := strings.TrimSpace(lines[i]); t != "" && strings.Trim(t, "─") == "" {
+		if t := strings.TrimSpace(lines[i]); t != "" && strings.Trim(t, "─-") == "" {
 			return strings.Join(lines[i+1:], " ")
 		}
 	}

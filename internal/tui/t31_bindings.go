@@ -33,9 +33,19 @@ func (a *App) browsing() bool {
 	return true
 }
 
+// SafeToLeaveScreen marks a screen whose busy state is only a read in flight.
+// Leaving it just drops the stale result, so it must not trap the user, while
+// a screen that is writing or holds a draft still blocks leaving.
+type SafeToLeaveScreen interface{ SafeToLeave() bool }
+
+func leaveSafe(s Screen) bool {
+	l, ok := s.(SafeToLeaveScreen)
+	return ok && l.SafeToLeave()
+}
+
 func (a *App) canLeave() bool {
 	for _, frame := range a.nav.frames[1:] {
-		if b, ok := frame.screen.(BusyScreen); ok && b.Busy() {
+		if b, ok := frame.screen.(BusyScreen); ok && b.Busy() && !leaveSafe(frame.screen) {
 			return false
 		}
 		if s, ok := frame.screen.(DirtyScreen); ok && s.Dirty() {
@@ -140,67 +150,17 @@ func (a *App) routeKey(m tea.KeyMsg) tea.Cmd {
 		return a.updateFrame(a.nav.Depth()-1, m)
 	}
 	if a.browsing() {
-		name := reflect.Indirect(reflect.ValueOf(a.nav.Current())).Type().Name()
-		if name == "DetailScreen" && m.String() == "d" {
-			return a.update(FlashMsg{Text: "Delete moved to D", Severity: component.Warn}, FrameScope{})
-		}
-		if name == "DetailScreen" && m.String() == "D" {
-			return nil // Association state is private; never risk deleting the object.
-		}
-		if name == "HomeScreen" && m.String() == "d" {
-			cmd, ok := BindingMap(a.globals).Dispatch(tea.KeyMsg{Type: tea.KeyF2})
-			if !ok {
-				return a.updateFrame(a.nav.Depth()-1, m)
-			}
-			return tea.Batch(a.update(FlashMsg{Text: "Dashboard moved to F2"}, FrameScope{}), scopeUpdateIntentCmd(a.currentScope(), cmd, true))
-		}
-		if name == "DashboardScreen" && (m.String() == "," || m.String() == "c") {
+		// Dashboard has not migrated to bindings: its settings key moved to , and c stays as an alias.
+		if reflect.Indirect(reflect.ValueOf(a.nav.Current())).Type().Name() == "DashboardScreen" && (m.String() == "," || m.String() == "c") {
 			cmd := a.updateFrame(a.nav.Depth()-1, tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("c")})
 			if m.String() == "c" {
 				return tea.Batch(cmd, a.update(FlashMsg{Text: "Settings moved to ,"}, FrameScope{}))
 			}
 			return cmd
 		}
-		if name == "ListScreen" && m.String() == "e" {
-			return nil // Legacy export must not claim the edit key.
-		}
-		if name == "ListScreen" || name == "DetailScreen" {
-			if m.String() == "y" {
-				m = tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("c")}
-			} else if m.String() == "c" {
-				cmd := a.updateFrame(a.nav.Depth()-1, m)
-				return tea.Batch(cmd, a.update(FlashMsg{Text: "Copy ID moved to y"}, FrameScope{}))
-			}
-			if m.String() == "ctrl+e" {
-				return a.updateFrame(a.nav.Depth()-1, tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("e")})
-			}
-		}
-		if name == "DetailScreen" && m.String() == "e" {
-			m = tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("E")}
-		} else if name == "DetailScreen" && m.String() == "E" {
-			cmd := a.updateFrame(a.nav.Depth()-1, m)
-			return tea.Batch(cmd, a.update(FlashMsg{Text: "Edit moved to e"}, FrameScope{}))
-		}
-		if name == "EventDetailScreen" && (m.String() == "y" || m.String() == "c") {
-			old := m.String()
-			cmd := a.updateFrame(a.nav.Depth()-1, tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("c")})
-			if old == "c" {
-				return tea.Batch(cmd, a.update(FlashMsg{Text: "Copy JSON moved to y"}, FrameScope{}))
-			}
-			return cmd
-		}
-		if name == "EventDetailScreen" && m.String() == "e" {
-			return nil
-		}
-		if name == "EventDetailScreen" && m.String() == "ctrl+e" {
-			m = tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("e")}
-		}
 	}
 	if cmd, ok := a.screenBindings().Dispatch(m); ok {
 		return scopeUpdateIntentCmd(a.currentScope(), cmd, true)
-	}
-	if _, migrated := a.nav.Current().(BindingProvider); !migrated && m.String() != "f1" && m.String() != "?" && m.String() != "ctrl+o" && m.String() != "H" && m.String() != "q" && m.String() != "f2" {
-		return a.updateFrame(a.nav.Depth()-1, m)
 	}
 	if cmd, ok := BindingMap(a.globals).Dispatch(m); ok {
 		return scopeUpdateIntentCmd(a.currentScope(), cmd, true)

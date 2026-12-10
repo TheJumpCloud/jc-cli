@@ -14,7 +14,10 @@ func TestT31OldDeleteNeverReachesDetail(t *testing.T) {
 	a := tui.NewApp(&t31Home{})
 	a.Update(tea.WindowSizeMsg{Width: 80, Height: 24})
 	a.Update(tui.PushScreenMsg{Screen: detail})
-	a.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("d")})
+	_, cmd := a.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("d")})
+	if cmd != nil {
+		a.Update(cmd()) // the teaching flash arrives as a command result
+	}
 	if detail.Confirming() || !strings.Contains(a.View(), "Delete moved to D") {
 		t.Fatalf("old delete reached detail: %s", a.View())
 	}

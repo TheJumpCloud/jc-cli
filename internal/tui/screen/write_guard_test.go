@@ -295,7 +295,7 @@ func guardDetailRig(t *testing.T, key string, client tui.ClientType, endpoint st
 	d.SetFetcher(spy.fetcher())
 	d.data = json.RawMessage(`{"name":"alice"}`)
 	r := screenRig(d, spy, 1, d.SetSession)
-	r.plan = func() { guardFire(d, "d") }
+	r.plan = func() { guardFire(d, "D") }
 	// Re-pointing the screen at another object after review must not redirect the delete.
 	r.edit = func() { d.id = "other-object" }
 	r.cancel = func() { guardFire(d, "esc") }

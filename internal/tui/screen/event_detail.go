@@ -11,6 +11,7 @@ import (
 
 	"github.com/TheJumpCloud/jc-cli/internal/ask"
 	"github.com/TheJumpCloud/jc-cli/internal/tui"
+	"github.com/TheJumpCloud/jc-cli/internal/tui/binding"
 	"github.com/TheJumpCloud/jc-cli/internal/tui/component"
 	"github.com/TheJumpCloud/jc-cli/internal/tui/style"
 	"github.com/charmbracelet/bubbles/spinner"
@@ -143,42 +144,57 @@ func (e *EventDetailScreen) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return e, nil
 
 	case tea.KeyMsg:
-		if e.exporting {
-			return e, e.handleExportKey(msg)
-		}
-
-		switch {
-		case msg.String() == "esc":
-			return e, func() tea.Msg { return tui.PopScreenMsg{} }
-
-		case msg.String() == "c":
-			raw, err := json.MarshalIndent(json.RawMessage(e.data), "", "  ")
-			if err != nil {
-				return e, func() tea.Msg { return tui.FlashMsg{Text: "Copy error: " + err.Error()} }
-			}
-			if err := clipboardWriteFunc(string(raw)); err != nil {
-				return e, func() tea.Msg { return tui.FlashMsg{Text: "Clipboard error: " + err.Error()} }
-			}
-			return e, func() tea.Msg { return tui.FlashMsg{Text: "Copied event JSON"} }
-
-		case msg.String() == "e":
-			e.exporting = true
-			return e, nil
-
-		case msg.String() == "x":
-			if e.explaining {
-				return e, nil
-			}
-			return e, e.triggerExplain()
-
-		default:
-			var cmd tea.Cmd
-			e.viewport, cmd = e.viewport.Update(msg)
+		if cmd, ok := tui.BindingMap(e.Bindings()).Dispatch(msg); ok {
 			return e, cmd
 		}
+		if e.exporting {
+			e.exporting = false // any other key cancels the format prompt
+			return e, nil
+		}
+		var cmd tea.Cmd
+		e.viewport, cmd = e.viewport.Update(msg)
+		return e, cmd
 	}
 
 	return e, nil
+}
+
+// copyJSON copies the event as indented JSON.
+func (e *EventDetailScreen) copyJSON() tui.FlashMsg {
+	raw, err := json.MarshalIndent(json.RawMessage(e.data), "", "  ")
+	if err != nil {
+		return tui.FlashMsg{Text: "Copy error: " + err.Error(), Severity: component.Error}
+	}
+	return CopyToClipboard(string(raw)).Flash("Copied event JSON")
+}
+
+// Busy lights the header activity indicator while the explanation is running.
+func (e *EventDetailScreen) Busy() bool { return e.explaining }
+
+// SafeToLeave: the explanation only reads; leaving drops its result.
+func (e *EventDetailScreen) SafeToLeave() bool { return true }
+
+// Confirming reports the export format prompt, which owns the next key.
+func (e *EventDetailScreen) Confirming() bool { return e.exporting }
+
+// Bindings: y copies JSON on events (not an ID), and x stays Explain.
+func (e *EventDetailScreen) Bindings() []binding.Binding {
+	if e.exporting {
+		exp := func(r rune) func() tea.Cmd { return func() tea.Cmd { return e.handleExportKey(keyRune(r)) } }
+		return []binding.Binding{
+			adv(groupAct, 90, "j", "json clipboard", []string{"j"}, exp('j'), nil),
+			adv(groupAct, 80, "J", "json file", []string{"J"}, exp('J'), nil),
+			adv(groupAct, 70, "esc", "cancel", []string{"esc"}, func() tea.Cmd { e.exporting = false; return nil }, nil),
+		}
+	}
+	return []binding.Binding{
+		hid(popCmd, nil, "esc"),
+		adv(groupAct, 70, "x", "explain", []string{"x"}, e.triggerExplain, func() bool { return !e.explaining }),
+		adv(groupAct, 60, "y", "copy JSON", []string{"y"}, func() tea.Cmd { f := e.copyJSON(); return func() tea.Msg { return f } }, nil),
+		hid(func() tea.Cmd { return aliasFlash(e.copyJSON(), "Copy JSON moved to y") }, nil, "c"),
+		adv(groupAct, 8, "ctrl+e", "export", []string{"ctrl+e"}, func() tea.Cmd { e.exporting = true; return nil }, nil),
+		hid(teach("Export moved to ctrl+e"), nil, "e"),
+	}
 }
 
 func (e *EventDetailScreen) triggerExplain() tea.Cmd {
@@ -342,10 +358,8 @@ func (e *EventDetailScreen) View() string {
 	sb.WriteString("\n")
 	if e.exporting {
 		sb.WriteString(style.Help.Render("Export: [j]son clipboard  [J]son file  [esc] cancel"))
-	} else {
-		sb.WriteString(style.Help.Render("esc:back  c:copy  e:export  x:explain  j/k:scroll"))
+		sb.WriteString("\n")
 	}
-	sb.WriteString("\n")
 
 	return sb.String()
 }

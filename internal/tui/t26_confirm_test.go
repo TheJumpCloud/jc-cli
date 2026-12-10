@@ -4,6 +4,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/TheJumpCloud/jc-cli/internal/tui/binding"
+	"github.com/charmbracelet/bubbles/key"
 	tea "github.com/charmbracelet/bubbletea"
 )
 
@@ -16,7 +18,12 @@ func (c *confirmScreen) Confirming() bool { return c.on }
 
 func (c *confirmScreen) Update(tea.Msg) (tea.Model, tea.Cmd) { return c, nil }
 
-func (c *confirmScreen) HelpKeys() string { return "y:go" }
+func (c *confirmScreen) Bindings() []binding.Binding {
+	return []binding.Binding{
+		{Key: key.NewBinding(key.WithKeys("y"), key.WithHelp("y", "go")), Handler: func() tea.Cmd { return nil }, Priority: 90},
+		{Key: key.NewBinding(key.WithKeys("esc"), key.WithHelp("esc", "cancel")), Handler: func() tea.Cmd { return nil }, Priority: 80},
+	}
+}
 
 func TestAppConfirmingHidesLiveStatus(t *testing.T) {
 	s := &confirmScreen{mockScreen: mockScreen{title: "Prompt"}, on: true}

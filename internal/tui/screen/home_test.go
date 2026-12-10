@@ -149,10 +149,17 @@ func TestHomeScreen_DKeyPushesDashboard(t *testing.T) {
 		t.Fatal("'d' should produce a command")
 	}
 
-	msg := cmd()
-	pushMsg, ok := msg.(tui.PushScreenMsg)
+	// d is a teaching alias for F2: a flash, then the dashboard.
+	kids, ok := uxChildren(cmd())
+	if !ok || len(kids) != 2 {
+		t.Fatalf("expected flash then push, got %T", cmd())
+	}
+	if f, ok := kids[0]().(tui.FlashMsg); !ok || f.Text != "Dashboard moved to F2" {
+		t.Errorf("first message = %#v, want the teaching flash", kids[0]())
+	}
+	pushMsg, ok := kids[1]().(tui.PushScreenMsg)
 	if !ok {
-		t.Fatalf("expected PushScreenMsg, got %T", msg)
+		t.Fatalf("expected PushScreenMsg, got %T", kids[1]())
 	}
 	if pushMsg.Screen.Title() != "Dashboard" {
 		t.Errorf("pushed screen title = %q, want 'Dashboard'", pushMsg.Screen.Title())

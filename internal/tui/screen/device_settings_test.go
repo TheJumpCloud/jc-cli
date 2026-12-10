@@ -286,10 +286,10 @@ func TestDetail_ADKeyOpensTranslationRules(t *testing.T) {
 		t.Errorf("ResponseKey = %q, want rules", list.entry.ResponseKey)
 	}
 
-	// The hint has to be rendered too, or the key is undiscoverable: the
-	// app-level help line is fixed by nav depth.
-	if !strings.Contains(d.View(), "t  translation rules for this directory") {
-		t.Errorf("the AD detail view should advertise the key:\n%s", d.View())
+	// The key has to be advertised, or it is undiscoverable: the footer and
+	// help are built from Bindings.
+	if !strings.Contains(hints(d.Bindings()), "t:translation rules") {
+		t.Errorf("the AD detail bindings should advertise the key: %q", hints(d.Bindings()))
 	}
 }
 

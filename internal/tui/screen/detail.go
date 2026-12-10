@@ -9,6 +9,7 @@ import (
 	"github.com/TheJumpCloud/jc-cli/internal/schema"
 	"github.com/TheJumpCloud/jc-cli/internal/transrule"
 	"github.com/TheJumpCloud/jc-cli/internal/tui"
+	"github.com/TheJumpCloud/jc-cli/internal/tui/binding"
 	"github.com/TheJumpCloud/jc-cli/internal/tui/component"
 	"github.com/TheJumpCloud/jc-cli/internal/tui/fetch"
 	"github.com/TheJumpCloud/jc-cli/internal/tui/session"
@@ -38,6 +39,7 @@ type DetailScreen struct {
 	ready      bool
 
 	exporting   bool
+	deleting    bool  // a delete is in flight
 	confirming  bool  // delete confirmation active
 	deleteGen   int64 // generation for the in-flight delete
 	session     *session.Session
@@ -205,6 +207,7 @@ func (d *DetailScreen) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return d, nil
 		}
 		d.confirming = false
+		d.deleting = false
 		if msg.Err != nil {
 			d.err = msg.Err.Error()
 			return d, nil
@@ -217,152 +220,251 @@ func (d *DetailScreen) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		)
 
 	case tea.KeyMsg:
-		// Export mode: intercept format keys or cancel.
-		if d.exporting {
-			return d, d.handleExportKey(msg)
-		}
-
-		// Delete confirmation mode.
-		if d.confirming {
-			if msg.String() == "esc" {
-				d.confirming = false
-				d.deletePlan = nil
-				return d, nil
-			}
-			if d.needsTypedName() {
-				switch msg.Type {
-				case tea.KeyEnter:
-					label := d.name
-					if label == "" {
-						label = d.id
-					}
-					if d.deleteInput == label {
-						d.deleteTyped = true
-					} else {
-						d.deleteInput = ""
-					}
-				case tea.KeyBackspace:
-					r := []rune(d.deleteInput)
-					if len(r) > 0 {
-						d.deleteInput = string(r[:len(r)-1])
-					}
-				case tea.KeyRunes:
-					d.deleteInput += string(msg.Runes)
-				}
-				return d, nil
-			}
-			if msg.String() == "y" {
-				return d, d.executeDelete()
-			}
-			return d, nil
-		}
-
-		switch {
-		case key.Matches(msg, tui.GlobalKeyMap.Back):
-			return d, func() tea.Msg { return tui.PopScreenMsg{} }
-
-		case key.Matches(msg, tui.DetailKeyMap.Copy):
-			_ = clipboardWriteFunc(d.id)
-			return d, func() tea.Msg { return tui.FlashMsg{Text: "Copied: " + d.id} }
-
-		case key.Matches(msg, tui.DetailKeyMap.Tab):
-			if len(d.assocTargets) > 0 {
-				d.activeTab = 1 - d.activeTab
-				if d.activeTab == 1 {
-					return d, d.fetchAssocIfNeeded()
-				}
-			}
-
-		case key.Matches(msg, tui.DetailKeyMap.AllFields):
-			d.allFields = !d.allFields
-			if d.data != nil && d.ready {
-				d.viewport.SetContent(d.renderFields())
-			}
-
-		case key.Matches(msg, tui.DetailKeyMap.Refresh):
-			if d.activeTab == 1 {
-				return d, d.fetchAssoc()
-			}
-			return d, d.fetchDetail()
-
-		case key.Matches(msg, tui.DetailKeyMap.Export):
-			if d.data != nil {
-				d.exporting = true
-			}
-
-		case msg.String() == "d":
-			if d.data != nil && hasVerb(d.entry.Schema.Verbs, "delete") {
-				plan, _ := json.Marshal(map[string]string{"operation": "delete", "id": d.id})
-				if !writable(d.session) {
-					return d, writeBlockedFlash(d.session, "")
-				}
-				if !registryWriteAvailable(d.session, d.entry, "delete") {
-					return d, writeBlockedFlash(d.session, "no authorizable CLI path for delete")
-				}
-				a := session.NewAction(d.entry.WritePath("delete"), []string{d.id}, plan)
-				if err := d.session.Check(a); err != nil {
-					return d, d.writeBlocked(err)
-				}
-				d.deletePlan = &a
-				d.deleteInput = ""
-				d.deleteTyped = false
-				d.confirming = true
-			}
-
-		case msg.String() == "t" && d.entry.Key == "ad":
-			// Translation rules live under an AD instance
-			// (/activedirectories/{id}/translation-rules) and only make sense
-			// scoped to one, so they are reached from here rather than as a
-			// top-level entry. The generic pivot cannot express this: it goes
-			// list -> detail, and this is detail -> a parameterized list.
-			if d.id != "" {
-				return d, func() tea.Msg {
-					return tui.PushScreenMsg{Screen: NewListScreen(adTranslationRulesEntry(d.id, d.name))}
-				}
-			}
-
-		case msg.String() == "n" && d.entry.Key == "workflow-templates":
-			if !writable(d.session) {
-				return d, writeBlockedFlash(d.session, "")
-			}
-			// Authoring starts from a template, which is where the DSL's only
-			// worked examples live. See workflow_authoring.go.
-			if d.data != nil {
-				var t workflow.Template
-				if err := json.Unmarshal(d.data, &t); err == nil && len(t.DSL) > 0 {
-					return d, func() tea.Msg {
-						return tui.PushScreenMsg{Screen: NewWorkflowAuthoringScreen(t)}
-					}
-				}
-			}
-
-		case msg.String() == "E":
-			if d.data != nil && hasVerb(d.entry.Schema.Verbs, "update") {
-				if !writable(d.session) {
-					return d, writeBlockedFlash(d.session, "")
-				}
-				if !registryWriteAvailable(d.session, d.entry, "update") {
-					return d, writeBlockedFlash(d.session, "no authorizable CLI path for update")
-				}
-				form := NewFormScreen(d.entry, "edit", d.data)
-				form.SetFetcher(d.fetcher)
-				return d, func() tea.Msg {
-					return tui.PushScreenMsg{Screen: form}
-				}
-			}
-
-		default:
-			if d.activeTab == 1 {
-				return d, d.handleAssocKeys(msg)
-			}
-			var cmd tea.Cmd
-			d.viewport, cmd = d.viewport.Update(msg)
+		if cmd, ok := tui.BindingMap(d.Bindings()).Dispatch(msg); ok {
 			return d, cmd
 		}
+		switch {
+		case d.exporting:
+			d.exporting = false // any other key cancels the format prompt
+			return d, nil
+		case d.confirming:
+			d.typeDeleteName(msg)
+			return d, nil
+		case d.activeTab == 1:
+			return d, d.handleAssocKeys(msg)
+		}
+		var cmd tea.Cmd
+		d.viewport, cmd = d.viewport.Update(msg)
+		return d, cmd
 	}
 
 	return d, nil
 }
+
+// beginDelete opens the guarded typed-name delete prompt. It is the only way
+// to start a delete, and every refusal explains itself.
+func (d *DetailScreen) beginDelete() tea.Cmd {
+	if d.data == nil || !hasVerb(d.entry.Schema.Verbs, "delete") {
+		return nil
+	}
+	plan, _ := json.Marshal(map[string]string{"operation": "delete", "id": d.id})
+	if !writable(d.session) {
+		return writeBlockedFlash(d.session, "")
+	}
+	if !registryWriteAvailable(d.session, d.entry, "delete") {
+		return writeBlockedFlash(d.session, "no authorizable CLI path for delete")
+	}
+	a := session.NewAction(d.entry.WritePath("delete"), []string{d.id}, plan)
+	if err := d.session.Check(a); err != nil {
+		return d.writeBlocked(err)
+	}
+	d.deletePlan = &a
+	d.deleteInput = ""
+	d.deleteTyped = false
+	d.confirming = true
+	return nil
+}
+
+func (d *DetailScreen) cancelPrompt() tea.Cmd {
+	d.exporting, d.confirming, d.deletePlan = false, false, nil
+	return nil
+}
+
+func (d *DetailScreen) deleteLabel() string {
+	if d.name != "" {
+		return d.name
+	}
+	return d.id
+}
+
+// checkName arms the final confirmation once the typed name matches.
+func (d *DetailScreen) checkName() tea.Cmd {
+	if d.deleteInput == d.deleteLabel() {
+		d.deleteTyped = true
+	} else {
+		d.deleteInput = ""
+	}
+	return nil
+}
+
+func (d *DetailScreen) typeDeleteName(msg tea.KeyMsg) {
+	if !d.needsTypedName() {
+		return
+	}
+	switch msg.Type {
+	case tea.KeyBackspace:
+		if r := []rune(d.deleteInput); len(r) > 0 {
+			d.deleteInput = string(r[:len(r)-1])
+		}
+	case tea.KeyRunes:
+		d.deleteInput += string(msg.Runes)
+	}
+}
+
+func (d *DetailScreen) edit() (tea.Cmd, bool) {
+	if d.data == nil || !hasVerb(d.entry.Schema.Verbs, "update") {
+		return nil, false
+	}
+	if !writable(d.session) {
+		return writeBlockedFlash(d.session, ""), false
+	}
+	if !registryWriteAvailable(d.session, d.entry, "update") {
+		return writeBlockedFlash(d.session, "no authorizable CLI path for update"), false
+	}
+	form := NewFormScreen(d.entry, "edit", d.data)
+	form.SetFetcher(d.fetcher)
+	return func() tea.Msg { return tui.PushScreenMsg{Screen: form} }, true
+}
+
+func (d *DetailScreen) yank() tea.Cmd {
+	flash := CopyToClipboard(d.id).Flash("Copied: " + d.id)
+	return func() tea.Msg { return flash }
+}
+
+func (d *DetailScreen) cliView() CLIView {
+	return CLIView{Key: d.entry.Key, ID: d.id, Profile: profileOf(d.session)}
+}
+
+func (d *DetailScreen) toggleTab() tea.Cmd {
+	d.activeTab = 1 - d.activeTab
+	if d.activeTab == 1 {
+		return d.fetchAssocIfNeeded()
+	}
+	return nil
+}
+
+// Bindings are the actions available in the current tab and mode; the footer,
+// help and key dispatch all read this one list. D never deletes on the
+// Associations tab: that tab's D is the remove-link slot, inert until T-4.3.
+func (d *DetailScreen) Bindings() []binding.Binding {
+	j := func() tea.Cmd { return d.handleExportKey(keyRune('j')) }
+	J := func() tea.Cmd { return d.handleExportKey(keyRune('J')) }
+	switch {
+	case d.exporting:
+		return []binding.Binding{
+			adv(groupAct, 90, "j", "json clipboard", []string{"j"}, j, nil),
+			adv(groupAct, 80, "J", "json file", []string{"J"}, J, nil),
+			adv(groupAct, 70, "esc", "cancel", []string{"esc"}, d.cancelPrompt, nil),
+		}
+	case d.confirming && d.needsTypedName():
+		return []binding.Binding{
+			adv(groupAct, 90, "enter", "check name", []string{"enter"}, d.checkName, nil),
+			adv(groupAct, 80, "esc", "cancel", []string{"esc"}, d.cancelPrompt, nil),
+		}
+	case d.confirming:
+		return []binding.Binding{
+			adv(groupAct, 90, "y", "delete", []string{"y"}, d.executeDelete, nil),
+			adv(groupAct, 80, "esc", "cancel", []string{"esc"}, d.cancelPrompt, nil),
+		}
+	}
+	loaded := d.data != nil
+	fields := d.activeTab == 0
+	canEdit := loaded && hasVerb(d.entry.Schema.Verbs, "update")
+	canDelete := loaded && hasVerb(d.entry.Schema.Verbs, "delete")
+	editOK := canEdit && registryWriteAvailable(d.session, d.entry, "update")
+	deleteOK := canDelete && registryWriteAvailable(d.session, d.entry, "delete")
+	edit := func() tea.Cmd { c, _ := d.edit(); return c }
+	editAlias := func() tea.Cmd {
+		c, ok := d.edit()
+		if !ok {
+			return c
+		}
+		return tea.Sequence(flashCmd("Edit moved to e", component.Warn), c)
+	}
+	cli, cliOK := cliLine(d.cliView())
+
+	tabDesc := "associations"
+	if !fields {
+		tabDesc = "fields"
+	}
+	bs := []binding.Binding{
+		hid(popCmd, nil, "esc"),
+		hid(teach("Delete moved to D"), nil, "d"),
+		adv(groupNav, 85, "tab", tabDesc, []string{"tab"}, d.toggleTab, func() bool { return len(d.assocTargets) > 0 && loaded }),
+	}
+	if fields {
+		bs = append(bs,
+			adv(groupAct, 70, "D", "delete", []string{"D"}, d.beginDelete, func() bool { return deleteOK }),
+			hid(d.beginDelete, func() bool { return canDelete && !deleteOK }, "D"),
+		)
+	} else {
+		bs = append(bs,
+			hid(teach("Remove link arrives in a later update"), nil, "D"),
+			adv(groupNav, 88, "enter", "open", []string{"enter"}, d.openAssocDetail, func() bool { return len(d.assocTable.Rows) > 0 && !d.assocLoading }),
+			adv(groupNav, 86, "h/l", "target type", []string{"h", "left"}, func() tea.Cmd { return d.cycleTarget(-1) }, nil),
+			hid(func() tea.Cmd { return d.cycleTarget(1) }, nil, "l", "right"),
+		)
+	}
+	bs = append(bs,
+		adv(groupAct, 75, "e", "edit", []string{"e"}, edit, func() bool { return editOK }),
+		hid(edit, func() bool { return canEdit && !editOK }, "e"),
+		hid(teach("Export moved to ctrl+e"), func() bool { return !hasVerb(d.entry.Schema.Verbs, "update") }, "e"),
+		hid(editAlias, func() bool { return canEdit }, "E"),
+		adv(groupAct, 60, "y", "copy id", []string{"y"}, d.yank, nil),
+		hid(func() tea.Cmd {
+			f := CopyToClipboard(d.id).Flash("Copied: " + d.id)
+			return aliasFlash(f, "Copy ID moved to y")
+		}, nil, "c"),
+		adv(groupAct, 7, "Y", "copy CLI", []string{"Y"}, func() tea.Cmd { return copyCLI(cli) }, func() bool { return loaded && cliOK }),
+		adv(groupAct, 8, "ctrl+e", "export", []string{"ctrl+e"}, func() tea.Cmd { d.exporting = true; return nil }, func() bool { return loaded }),
+		adv(groupAct, 6, "r", "refresh", []string{"r"}, func() tea.Cmd {
+			if d.activeTab == 1 {
+				return d.fetchAssoc()
+			}
+			return d.fetchDetail()
+		}, nil),
+		adv(groupAct, 5, "a", "all fields", []string{"a"}, func() tea.Cmd {
+			d.allFields = !d.allFields
+			if d.data != nil && d.ready {
+				d.viewport.SetContent(d.renderFields())
+			}
+			return nil
+		}, func() bool { return fields && loaded }),
+	)
+	switch d.entry.Key {
+	case "workflow-templates":
+		bs = append(bs,
+			adv(groupAct, 74, "n", "new workflow", []string{"n"}, d.newFromTemplate, func() bool { return loaded && writable(d.session) }),
+			hid(d.newFromTemplate, func() bool { return !(loaded && writable(d.session)) }, "n"))
+	case "ad":
+		bs = append(bs, adv(groupNav, 74, "t", "translation rules", []string{"t"}, d.translationRules, func() bool { return loaded && d.id != "" }))
+	}
+	return bs
+}
+
+// newFromTemplate starts workflow authoring seeded from this template.
+func (d *DetailScreen) newFromTemplate() tea.Cmd {
+	if !writable(d.session) {
+		return writeBlockedFlash(d.session, "")
+	}
+	if d.data != nil {
+		var t workflow.Template
+		if err := json.Unmarshal(d.data, &t); err == nil && len(t.DSL) > 0 {
+			return func() tea.Msg { return tui.PushScreenMsg{Screen: NewWorkflowAuthoringScreen(t)} }
+		}
+	}
+	return nil
+}
+
+// translationRules lives under an AD instance (/activedirectories/{id}/translation-rules)
+// and only makes sense scoped to one, so it is reached from here rather than as a
+// top-level entry. The generic pivot cannot express this: it goes list -> detail,
+// and this is detail -> a parameterized list.
+func (d *DetailScreen) translationRules() tea.Cmd {
+	if d.id == "" {
+		return nil
+	}
+	return func() tea.Msg {
+		return tui.PushScreenMsg{Screen: NewListScreen(adTranslationRulesEntry(d.id, d.name))}
+	}
+}
+
+// Busy lights the header activity indicator while a read or a delete is in flight.
+func (d *DetailScreen) Busy() bool { return d.loading || d.assocLoading || d.deleting }
+
+// SafeToLeave is false only while a delete is in flight; leaving mid-read just
+// drops the stale result.
+func (d *DetailScreen) SafeToLeave() bool { return !d.deleting }
 
 func (d *DetailScreen) renderFields() string {
 	if d.data == nil {
@@ -483,13 +585,14 @@ func (d *DetailScreen) executeDelete() tea.Cmd {
 	d.deletePlan = nil
 	// The reviewed target is authoritative: refuse if the screen now points elsewhere.
 	if len(a.Targets) != 1 || a.Targets[0] != d.id {
-		return d.writeBlocked(fmt.Errorf("delete target changed after review; press d to plan again"))
+		return d.writeBlocked(fmt.Errorf("delete target changed after review; press D to plan again"))
 	}
 	auth, err := d.session.Authorize(a)
 	if err != nil {
 		return d.writeBlocked(err)
 	}
 	d.deleteGen = fetch.NextGeneration()
+	d.deleting = true
 	gen := d.deleteGen
 	s := d.session
 	guard := func() error { return auth.Consume(s, a) }
@@ -524,10 +627,6 @@ func (d *DetailScreen) handleExportKey(msg tea.KeyMsg) tea.Cmd {
 
 func (d *DetailScreen) handleAssocKeys(msg tea.KeyMsg) tea.Cmd {
 	switch {
-	case msg.String() == "h", msg.String() == "left":
-		return d.cycleTarget(-1)
-	case msg.String() == "l", msg.String() == "right":
-		return d.cycleTarget(1)
 	case key.Matches(msg, tui.NavKeyMap.Up):
 		d.assocTable.MoveCursor(-1)
 	case key.Matches(msg, tui.NavKeyMap.Down):
@@ -536,8 +635,6 @@ func (d *DetailScreen) handleAssocKeys(msg tea.KeyMsg) tea.Cmd {
 		d.assocTable.GoToTop()
 	case key.Matches(msg, tui.NavKeyMap.Bottom):
 		d.assocTable.GoToBottom()
-	case key.Matches(msg, tui.NavKeyMap.Enter):
-		return d.openAssocDetail()
 	}
 	return nil
 }
@@ -710,38 +807,8 @@ func (d *DetailScreen) fetchAssoc() tea.Cmd {
 	)
 }
 
-// HelpKeys advertises this detail screen's own keys in the status bar.
-func (d *DetailScreen) HelpKeys() string {
-	switch {
-	case d.exporting:
-		return "j:json clipboard  J:json file"
-	case d.confirming && d.needsTypedName():
-		return "enter:check name"
-	case d.confirming:
-		return "y:delete"
-	}
-	var keys []string
-	if len(d.assocTargets) > 0 {
-		keys = append(keys, "tab:associations")
-	}
-	if d.data != nil {
-		switch d.entry.Key {
-		case "workflow-templates":
-			if writable(d.session) {
-				keys = append(keys, "n:new workflow from this template")
-			}
-		case "ad":
-			keys = append(keys, "t:translation rules")
-		}
-		if registryWriteAvailable(d.session, d.entry, "update") {
-			keys = append(keys, "E:edit")
-		}
-		if registryWriteAvailable(d.session, d.entry, "delete") {
-			keys = append(keys, "d:delete")
-		}
-	}
-	return strings.Join(keys, "  ")
-}
+// HelpKeys is the footer projection of Bindings ("key:action" pairs).
+func (d *DetailScreen) HelpKeys() string { return hints(d.Bindings()) }
 
 func (d *DetailScreen) View() string {
 	var sb strings.Builder
@@ -754,16 +821,6 @@ func (d *DetailScreen) View() string {
 	}
 	sb.WriteString(style.Subtitle.Render(title))
 	sb.WriteString("\n")
-	// The app-level help line is fixed by nav depth, so a screen-specific key
-	// has to advertise itself here or nobody finds it.
-	if d.entry.Key == "workflow-templates" && d.data != nil && writable(d.session) {
-		sb.WriteString(style.Subtitle.Render("n  create a workflow from this template"))
-		sb.WriteString("\n")
-	}
-	if d.entry.Key == "ad" && d.data != nil {
-		sb.WriteString(style.Subtitle.Render("t  translation rules for this directory"))
-		sb.WriteString("\n")
-	}
 	sb.WriteString("\n")
 
 	if d.loading {
@@ -822,10 +879,7 @@ func (d *DetailScreen) View() string {
 	}
 
 	if d.confirming {
-		label := d.name
-		if label == "" {
-			label = d.id
-		}
+		label := d.deleteLabel()
 		prompt := fmt.Sprintf("Delete %q? y: confirm  esc: cancel", label)
 		if d.needsTypedName() {
 			prompt = fmt.Sprintf("Delete %q: type name and enter: %s", label, d.deleteInput)
@@ -917,10 +971,4 @@ func adTranslationRulesEntry(adID, domain string) tui.ResourceEntry {
 			NameField:     "source",
 		},
 	}
-}
-
-// StandardKeys lists the standard keys this screen handles (see
-// tui.StandardKeysProvider).
-func (d *DetailScreen) StandardKeys() string {
-	return "c:copy id  e:export  a:all fields  r:refresh"
 }

@@ -38,7 +38,7 @@ func TestR2AllowlistVsRegistry(t *testing.T) {
 			case "delete":
 				hint = detail.HelpKeys()
 			}
-			marker := map[string]string{"create": "n:new", "update": "E:edit", "delete": "d:delete"}[v]
+			marker := map[string]string{"create": "n:new", "update": "e:edit", "delete": "D:delete"}[v]
 			available := ok && (class == "mutating" || class == "destructive")
 			if strings.Contains(hint, marker) != available {
 				t.Errorf("%s: hint %q, available=%v", name, hint, available)
