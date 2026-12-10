@@ -3,7 +3,24 @@ package component
 import (
 	"strings"
 	"testing"
+
+	"github.com/charmbracelet/lipgloss"
 )
+
+func TestStatusBarPriorityAndBounds(t *testing.T) {
+	s := StatusBar{Help: "enter:confirm  escape:cancel  x:extra", HelpKey: "F1:help", Width: 35, Loading: true, Confirm: true}
+	v := s.View()
+	if strings.Contains(v, "Loading") || !strings.Contains(v, "enter:confirm") || !strings.Contains(v, "F1:help") || strings.Contains(v, "x:extra") {
+		t.Fatal(v)
+	}
+	for w := 1; w <= 80; w++ {
+		s.Width = w
+		v = s.View()
+		if lipgloss.Width(v) > w || lipgloss.Height(v) > 2 {
+			t.Fatalf("width %d: %q", w, v)
+		}
+	}
+}
 
 func TestStatusBar_FlashOverridesHelp(t *testing.T) {
 	sb := StatusBar{
