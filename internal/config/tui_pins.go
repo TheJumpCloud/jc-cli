@@ -74,7 +74,16 @@ type Pin struct {
 	Filters  []PinFilter `mapstructure:"filters"`
 	Sort     string      `mapstructure:"sort"` // "field" or "-field" (descending)
 	Scope    PinScope    `mapstructure:"scope"`
+
+	// extra holds top-level fields this build does not know (written by a
+	// newer jc or by hand). loadAllPins fills it and toMap writes it back, so a
+	// rewrite does not drop them. Unknown fields nested inside scope or
+	// filters are not preserved.
+	extra map[string]any
 }
+
+var pinKnownFields = map[string]bool{"id": true, "kind": true, "resource": true, "object_id": true,
+	"label": true, "search": true, "sort": true, "filters": true, "scope": true}
 
 // ResourcePin pins a resource list by registry key.
 func ResourcePin(resource string) Pin {
@@ -228,7 +237,11 @@ func (p Pin) Validate() error {
 func (p Pin) visibleTo(s PinScope) bool { return p.Kind == PinResource || p.Scope == s }
 
 func (p Pin) toMap() map[string]any {
-	m := map[string]any{"id": p.ID, "kind": string(p.Kind), "resource": p.Resource}
+	m := map[string]any{}
+	for k, v := range p.extra {
+		m[k] = v
+	}
+	m["id"], m["kind"], m["resource"] = p.ID, string(p.Kind), p.Resource
 	set := func(k, v string) {
 		if v != "" {
 			m[k] = v
@@ -264,6 +277,19 @@ func loadAllPins() ([]Pin, error) {
 		for _, p := range pins {
 			if err := p.Validate(); err != nil {
 				return nil, fmt.Errorf("invalid %s in config: %w", pinsKey, err)
+			}
+		}
+		if raw, _ := viper.Get(pinsKey).([]any); len(raw) == len(pins) {
+			for i, r := range raw {
+				m, _ := r.(map[string]any)
+				for k, v := range m {
+					if !pinKnownFields[strings.ToLower(k)] {
+						if pins[i].extra == nil {
+							pins[i].extra = map[string]any{}
+						}
+						pins[i].extra[k] = v
+					}
+				}
 			}
 		}
 	} else {
@@ -339,6 +365,17 @@ func SavePins(scope PinScope, pins []Pin) error {
 		return err
 	}
 	next := append([]Pin(nil), pins...)
+	stored := map[string]Pin{}
+	for _, p := range all {
+		if p.visibleTo(scope) {
+			stored[p.ID] = p
+		}
+	}
+	for i, p := range next {
+		if p.extra == nil { // rebuilt pin: keep the unknown fields of the stored one
+			next[i].extra = stored[p.ID].extra
+		}
+	}
 	for _, p := range all {
 		if !p.visibleTo(scope) {
 			next = append(next, p) // other sessions' pins survive, after ours
@@ -347,7 +384,8 @@ func SavePins(scope PinScope, pins []Pin) error {
 	return writePins(next)
 }
 
-// writePins persists the complete stored list (all scopes).
+// writePins persists the complete stored list (all scopes). Only tui.pins is
+// recorded for saving; flags and env in viper never reach the file.
 func writePins(next []Pin) error {
 	for _, p := range next {
 		if err := p.Validate(); err != nil {
@@ -364,7 +402,7 @@ func writePins(next []Pin) error {
 
 	prev, wasSet := viper.Get(pinsKey), viper.IsSet(pinsKey)
 	viper.Set(pinsKey, maps)
-	if err := writeConfig(); err != nil {
+	if err := persist(pinsKey, maps); err != nil {
 		if wasSet {
 			viper.Set(pinsKey, prev)
 		} else {
@@ -396,4 +434,21 @@ func checkConfigWritable() error {
 		return fmt.Errorf("cannot save pins: config file %s is not readable: %w", path, err)
 	}
 	return nil
+}
+
+// LegacyBookmarkWarnings lists legacy tui.bookmarks entries that cannot become
+// pins (invalid resource key) while tui.pins does not exist yet. They are
+// skipped, not deleted: tui.bookmarks is never rewritten. The TUI and
+// "jc doctor" show these so the skip is not silent.
+func LegacyBookmarkWarnings() []string {
+	if viper.IsSet(pinsKey) {
+		return nil
+	}
+	var bad []string
+	for _, k := range viper.GetStringSlice("tui.bookmarks") {
+		if k = strings.TrimSpace(k); k != "" && !validResourceKey(k) {
+			bad = append(bad, fmt.Sprintf("tui.bookmarks entry %q is not a valid resource key and was not migrated to pins", k))
+		}
+	}
+	return bad
 }

@@ -55,11 +55,12 @@ type profileSection struct {
 }
 
 type configSection struct {
-	Path     string `json:"path"`
-	Dir      string `json:"dir"`
-	Exists   bool   `json:"exists"`
-	FileMode string `json:"file_mode,omitempty"`
-	DirMode  string `json:"dir_mode,omitempty"`
+	Path     string   `json:"path"`
+	Dir      string   `json:"dir"`
+	Exists   bool     `json:"exists"`
+	FileMode string   `json:"file_mode,omitempty"`
+	DirMode  string   `json:"dir_mode,omitempty"`
+	Warnings []string `json:"warnings,omitempty"`
 }
 
 type authSection struct {
@@ -271,6 +272,7 @@ func collectConfig() configSection {
 	if info, err := os.Stat(path); err == nil {
 		cs.Exists = true
 		cs.FileMode = fmt.Sprintf("%#o", info.Mode().Perm())
+		cs.Warnings = append(config.FileWarnings(), config.LegacyBookmarkWarnings()...)
 	}
 	if info, err := os.Stat(dir); err == nil {
 		cs.DirMode = fmt.Sprintf("%#o", info.Mode().Perm())
@@ -563,6 +565,9 @@ func printDoctorText(out io.Writer, rep doctorReport) error {
 		)
 	} else {
 		cfgKVs = append(cfgKVs, [2]string{"Status", "MISSING — jc setup never ran"})
+	}
+	for _, w := range rep.Config.Warnings {
+		cfgKVs = append(cfgKVs, [2]string{"WARN", w})
 	}
 	section("Config", cfgKVs...)
 

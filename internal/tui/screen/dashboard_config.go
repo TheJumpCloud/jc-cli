@@ -3,6 +3,7 @@ package screen
 import (
 	"strings"
 
+	"github.com/TheJumpCloud/jc-cli/internal/config"
 	"github.com/TheJumpCloud/jc-cli/internal/tui"
 	"github.com/TheJumpCloud/jc-cli/internal/tui/style"
 	tea "github.com/charmbracelet/bubbletea"
@@ -132,7 +133,7 @@ func (c *DashboardConfigScreen) save() {
 			keys = append(keys, w.Key)
 		}
 	}
-	viper.Set("tui.dashboard.widgets", keys)
+	_ = config.PersistSet("tui.dashboard.widgets", keys)
 }
 
 // IsWidgetEnabled checks if a dashboard widget is enabled in config.
