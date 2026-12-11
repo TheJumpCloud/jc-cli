@@ -82,4 +82,6 @@ func guardActionRig(t *testing.T, label string, link bool) *guardRig {
 	return r
 }
 
-func guardContains(s, sub string) bool { return len(sub) > 0 && regexp.MustCompile(regexp.QuoteMeta(sub)).MatchString(s) }
+func guardContains(s, sub string) bool {
+	return len(sub) > 0 && regexp.MustCompile(regexp.QuoteMeta(sub)).MatchString(s)
+}

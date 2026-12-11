@@ -113,13 +113,13 @@ func (a actionsAdapter) DetailBindings(obj DetailObject) []binding.Binding {
 type detailRefreshLinksMsg struct{ target string }
 
 type detailActionPreviewMsg struct {
-	gen  int64
-	act  actions.Action
-	what string
+	gen   int64
+	act   actions.Action
+	what  string
 	label string
-	link string
-	plan *session.Plan
-	err  error
+	link  string
+	plan  *session.Plan
+	err   error
 }
 
 type detailActionResultMsg struct {
@@ -288,6 +288,7 @@ func (d *DetailScreen) actionPreviewed(m detailActionPreviewMsg) tea.Cmd {
 		return d.actionFailed("Review failed", err.Error())
 	}
 	d.confirm = component.NewConfirm(d.session, m.plan, func(a session.Action) { d.runAction(m.act, m.label, m.link, a) })
+	d.exporting = false // the review owns the next key
 	d.confirmCaption, d.confirmVerb = safe(m.what), "confirm"
 	d.confirm.SetSize(max(d.width, 80), max(d.height-4, 12))
 	d.confirming = true
