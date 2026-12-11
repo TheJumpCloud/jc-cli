@@ -1358,7 +1358,7 @@ func TestInsightsHelp_DistinctFlags(t *testing.T) {
 func overrideWriteInsightsConfig(t *testing.T) {
 	t.Helper()
 	old := writeInsightsConfig
-	writeInsightsConfig = func() error { return nil }
+	writeInsightsConfig = func(k string, v any) error { viper.Set(k, v); return nil }
 	t.Cleanup(func() { writeInsightsConfig = old })
 }
 

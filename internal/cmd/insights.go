@@ -11,6 +11,7 @@ import (
 	"github.com/spf13/viper"
 
 	"github.com/TheJumpCloud/jc-cli/internal/api"
+	"github.com/TheJumpCloud/jc-cli/internal/config"
 	"github.com/TheJumpCloud/jc-cli/internal/output"
 )
 
@@ -539,8 +540,7 @@ func runInsightsSave(cmd *cobra.Command, name, service, last, start, end, eventT
 	}
 
 	// Store in config under insights.saved_searches.<name>.
-	viper.Set("insights.saved_searches."+name, s)
-	if err := writeInsightsConfig(); err != nil {
+	if err := writeInsightsConfig("insights.saved_searches."+name, s); err != nil {
 		return fmt.Errorf("failed to save search: %w", err)
 	}
 
@@ -548,10 +548,8 @@ func runInsightsSave(cmd *cobra.Command, name, service, last, start, end, eventT
 	return nil
 }
 
-// writeInsightsConfig writes the Viper config to disk.
-var writeInsightsConfig = func() error {
-	return viper.WriteConfig()
-}
+// writeInsightsConfig sets key and saves just that key to disk.
+var writeInsightsConfig = config.PersistSet
 
 func newInsightsSavedCmd() *cobra.Command {
 	cmd := &cobra.Command{

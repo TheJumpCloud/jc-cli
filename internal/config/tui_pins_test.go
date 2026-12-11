@@ -136,7 +136,9 @@ func TestPins_SetTUIBookmarksKeepsTypedPins(t *testing.T) {
 		t.Fatal(err)
 	}
 	restart(t)
-	want := []string{"resource:groups", "resource:users", "object:users:5f1c", ids(newPins())[2]}
+	// stored [devices, obj, query, users]: devices dropped, users stays in
+	// place, new groups goes after the last stored resource pin.
+	want := []string{"object:users:5f1c", ids(newPins())[2], "resource:users", "resource:groups"}
 	if got := ids(mustLoad(t, scopeA)); !reflect.DeepEqual(got, want) {
 		t.Fatalf("got %v want %v", got, want)
 	}
@@ -398,5 +400,75 @@ func TestPins_EnvAskKeyNotWritten(t *testing.T) {
 	}
 	if b, _ := os.ReadFile(path); strings.Contains(string(b), "ask-secret") {
 		t.Fatal("JC_ASK_API_KEY persisted")
+	}
+}
+
+// N5: a bookmark save keeps the stored order of mixed pins.
+func TestPins_SetTUIBookmarksKeepsMixedOrder(t *testing.T) {
+	pinEnv(t, "")
+	mixed := []Pin{ResourcePin("users"), ObjectPin(scopeA, "users", "5f1c", "jdoe"), ResourcePin("devices"),
+		QueryPin(scopeA, "devices", "Stale", "mac", nil, "")}
+	if err := SavePins(scopeA, mixed); err != nil {
+		t.Fatal(err)
+	}
+	if err := SetTUIBookmarks([]string{"devices", "users", "groups"}); err != nil { // map order is random in callers
+		t.Fatal(err)
+	}
+	restart(t)
+	want := []string{"resource:users", "object:users:5f1c", "resource:devices", "resource:groups", ids(mixed)[3]}
+	if got := ids(mustLoad(t, scopeA)); !reflect.DeepEqual(got, want) {
+		t.Fatalf("got %v want %v", got, want)
+	}
+	if err := SetTUIBookmarks([]string{"devices"}); err != nil {
+		t.Fatal(err)
+	}
+	restart(t)
+	want = []string{"object:users:5f1c", "resource:devices", ids(mixed)[3]}
+	if got := ids(mustLoad(t, scopeA)); !reflect.DeepEqual(got, want) {
+		t.Fatalf("got %v want %v", got, want)
+	}
+}
+
+// N5: unknown top-level pin fields survive SetTUIBookmarks and SavePins,
+// including a SavePins with rebuilt pins.
+func TestPins_UnknownFieldsPreserved(t *testing.T) {
+	path := pinEnv(t, `tui:
+  pins:
+    - {id: "resource:users", kind: resource, resource: users, color: red}
+    - {id: "object:users:5f1c", kind: object, resource: users, object_id: 5f1c, label: jdoe, note: hi,
+       scope: {profile: prod, org_id: org-a, region: us}}
+`)
+	if err := SetTUIBookmarks([]string{"users", "devices"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := SavePins(scopeA, []Pin{ObjectPin(scopeA, "users", "5f1c", "renamed"), ResourcePin("users")}); err != nil {
+		t.Fatal(err)
+	}
+	b, _ := os.ReadFile(path)
+	for _, w := range []string{"color: red", "note: hi", "label: renamed"} {
+		if !strings.Contains(string(b), w) {
+			t.Errorf("missing %q:\n%s", w, b)
+		}
+	}
+}
+
+// N5: legacy entries that cannot become pins are reported, and tui.bookmarks stays.
+func TestPins_LegacyInvalidWarned(t *testing.T) {
+	pinEnv(t, "tui:\n  bookmarks: [users, \"bad key\", devices]\n")
+	if w := LegacyBookmarkWarnings(); len(w) != 1 || !strings.Contains(w[0], "bad key") {
+		t.Fatalf("warnings = %v", w)
+	}
+	w, err := SaveTUIBookmarks([]string{"users"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(w) != 1 || !strings.Contains(w[0], "bad key") {
+		t.Fatalf("returned warnings = %v", w)
+	}
+	if w := LegacyBookmarkWarnings(); w != nil {
+		t.Fatalf("typed pins exist; warnings = %v", w)
+	}
+	if got := viper.GetStringSlice("tui.bookmarks"); len(got) != 3 {
+		t.Fatalf("legacy list rewritten: %v", got)
 	}
 }
