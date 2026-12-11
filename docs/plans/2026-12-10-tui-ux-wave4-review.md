@@ -122,3 +122,104 @@ Mutation checks: 8 mutations tried, 5 killed. The perform-guard and `runAction`-
 - The create-form plan in colour mode.
 
 Skipped by design: nothing was edited, and no network was used.
+
+---
+
+# R4 recheck at fd0ce8d
+
+**Verdict: PASS.** I found no new blocker, and B1 and B2 are closed. The worktree is clean at fd0ce8d. All probes ran in `/tmp/r4b` and I made no network calls.
+
+## B1: closed
+- **Form plan and discard prompt.** Probe `TestR4BFormUpper` sent all 25 uppercase letters (N excluded) to the armed form plan and the discard prompt. Nothing was written and the prompt stayed open. N then `y` wrote nothing. Lowercase `y` wrote exactly once on the plan and discarded on the prompt.
+- **Detail prompts.** Probe `TestR4BConfirmKeys` ran the same sequence end to end against the real action adapters for lock, device erase, remove link and detail delete. Uppercase keys, N and esc each wrote nothing. Lowercase `y` wrote exactly one request.
+- **R4's original probe.** `TestR4FormPlanCapitalY` now logs no writes.
+- **Confirm-key table, all screens.**
+  - `Y` is bound only to "copy CLI" on list and detail. It is never a confirm.
+  - Every Confirm-based prompt binds lowercase `y` only.
+  - The legacy workflow, bundle-apply, device-settings and password-policy screens switch on `case "y"` only.
+  - **Exception:** `recipe_list.go:171` accepts `"y","Y"` to confirm "Save as user copy". That is a local file write, not a tenant write.
+
+## B2: closed
+- **Plan content.** The commands-run plan shows `jc commands run`, the command ID, and `device <id> (<name>)` or `device group <id> (<name>)`. The diff shows `device` and `deviceName`, or `deviceGroup` and `deviceGroupName`. `Details.Count` is 1, and the typed phrase is still the command name.
+- **Writes.** The e2e probe picked the second device and the request body carried only that device ID. `TestT48CommandsRunWritesToPickedTarget` covers both the device and device-group paths.
+- **reset-password.** The plan reads `reset-password (mutating)` and `Command: jc users reset-password`, with no `[redacted]`.
+
+### Redaction regression: narrowing the array rule reopened a narrow class of leaks
+I diffed 5d83d8b against HEAD on 80 plan shapes and 30 argv shapes.
+
+**No regression:**
+- Everything R3 listed as "redacted correctly" is still redacted. That covers `--password=x`, `-p x`, `--pw`, `--bearer`, URL userinfo and `?token=`, nested arrays, `["--password","x"]`, JSON-in-string, PSK `uri`/`value` pairs, `{name,value}` rows with secret names, and `configFieldID` rows.
+- Arrays under secret-named keys (`passwords`, `secrets`, `credentials`) and `*` sensitive paths are still redacted.
+- `{name,value}` and `{uri,value}` rows behave identically before and after.
+
+**Reopened:** these were hidden before only because every scalar array was hidden. They now print in plain text when the array sits under a non-secret key. This is a new finding:
+- argv-style flags in arrays: `--cookie`, `--jwt`, `--pass`, `-t`, `--mfa-code`, `--session`, `--sig=`, `--code=`, and `--header=Authorization:x`
+- free text: `Authorization: Bearer x`, `X-Api-Key: x`, `curl -u user:x`
+- blobs: `p12`, `payloadContent`
+- bare scalars under `data`, `values` and `env`
+
+The argv strings were already listed open in R3 N1 for the argv sanitizer. Nothing in production builds such a payload today, because form arrays are not editable and the argv field never carries values. I rate this Low and non-blocking. The adoption rule still applies: Wave 5 must pass sensitive paths.
+
+**Still leaking, unchanged since R3 N1:**
+- `omaUri` / `oma_uri` rows whose uri says `Pass`
+- registry `customData`
+- `{name:"x", value}`
+- generic `{k,v}` rows
+
+## N-items
+- **N4: closed.** I removed each guard in the scratch copy.
+  - The perform DeepEqual guard: removing it fails `TestT48RunRejectsAlteredAction`. Dropping only the Argv, Targets or Plan comparison each fails it too.
+  - The runAction check: removing it, or either half, fails `TestT48RunActionRefusesSwappedTarget`. Removing the whole check, or the target-ID half, also fails `TestWriteGuardMatrix`.
+- **N5: closed for the named set.** ZWSP, BOM, U+2060–2064, U+180E, bidi, OSC, C1 and CSI are all stripped from views. A hostile device name armed the typed phrase in all 8 cases, and the phrase equals the text shown.
+  - **Still survives:** U+00AD, U+034F, Hangul fillers, U+FFF9–FFFB and tag characters U+E0000–E007F. The worst case is an unmatchable phrase, which fails safe. Low.
+- **N6: closed.** The phrase is `unbind alice from Slack`. Both ends appear in the plan, and an unreadable end falls back to its ID.
+- **N8: closed.** The R4 gaps are fixed:
+  - Filter-clear restores the prior selection.
+  - Arrows move while filtering.
+  - A height of 2 draws the focused row.
+  - Deleting the final row keeps a selection.
+  - Enter fires once.
+
+  `TestR4BPickListWave5Shape` exercised sections, a gated action, `Select(id)`, enter/action/filter_changed events, and `SetItems` under a filter. It passed.
+- **N3: closed.**
+  - The typed UI round trip (list → pin → Home → reopen) sent the identical server request for two chips, chip plus search, `R&D, a=b:c~d` with `x y\z`, and CJK. `OpenSession` round trips for all four.
+  - The committed matrix `TestDestinationQueryListRoundTrip` also passes, as does the pin round trip.
+- **N1: closed.**
+  - The committed `TestRefreshRestoresDepthAndCursor` covers rows 50–250 with the expected request counts.
+  - Esc mid-walk keeps the fetched pages and `m` resumes.
+  - **Cap fallback:** with the cursor at row 1300, refresh stops at 1000 rows and the cursor lands on row 1000. The screen says "1000 of 1500", `m:more` and "more available", but there is no flash explaining the jump. Acceptable, Low.
+
+## New non-blocking findings
+1. **Plan header clipping, Low–Med → T-6.1 or the PlanView owner.** The pinned `Target: a, b | Org | Count` line clips at 100 columns on two-object plans, such as commands run, bind and unbind. `Org: … Count: 1` is cut off. Put Count and Org before the targets.
+2. **Commands-run phrase, Low → T-5.x.** The typed phrase is the command name, not the device. The target appears only in the plan rows.
+3. **Array redaction → T-5.1 and T-5.2.** Pass sensitive paths for MDM, OMA and registry plans. Close the R3 N1 leaks that are still open.
+4. **`recipe_list.go:171`, Low → Wave 5 legacy sweep.** Make the Save-as-copy confirm lowercase `y` only.
+5. **Cap flash, Low → T-6.x.** Add a one-line flash when the refresh cap stops the walk.
+6. **Invisible characters, Low → T-6.x.** Extend the sanitizer to U+00AD, tag characters, U+034F and the interlinear annotation characters.
+7. **Test hygiene, Low → T-7.1.** Running `go test ./...` appended to the real `~/.config/jc/ask-history.log`. This is pre-existing.
+
+## Interfaces fit to freeze
+Yes:
+- PickList
+- Destination.Query encode/parse
+- Plan and `AlsoShow`
+- safetext
+- the confirm key contract
+
+The condition is that Wave 5 supplies sensitive paths for every MDM plan.
+
+## Gates
+All ran in a scratch copy of HEAD.
+
+| Gate | Result |
+|---|---|
+| `go build ./... && go test -count=1 ./...` | PASS |
+| `NO_COLOR=1` and `JC_TUI_ASCII=1` with `./internal/tui/...` | PASS |
+| `-race -count=1 ./internal/api/... ./internal/tui/... ./internal/cmd/...` | PASS |
+| `-count=3 -run 'UX\|T4\|PickList\|Destination'` | PASS |
+| Write-guard matrix | 226 PASS (parent plus 225 subtests), 0 skips |
+| `go vet ./...` | clean |
+| `gofmt -l internal` | empty |
+| `git diff --check tui-wave3..HEAD` | clean |
+
+**Not checked:** color-profile runs of my own probes. Two of R4's old probes (`TestR4SecretsNeverRendered`, `TestR4NotFound`) fail on probe artifacts, as before: a typed non-secret value and a missing `gsuite` registry key.
