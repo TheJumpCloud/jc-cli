@@ -45,8 +45,24 @@ type Op struct {
 	// StatusAccepted or StatusQueued. Asynchronous endpoints must not be Applied.
 	Done        string
 	TargetKinds []string // explicit target required; see Action.WithTarget
-	Sensitive   []string // plan payload paths to redact
-	Build       func(ctx context.Context, rd Reader, ids []string, t Target) (Built, error)
+	// TargetsFor, when set, narrows TargetKinds per resource (graph validity differs per source).
+	TargetsFor func(resource string) []string
+	Sensitive  []string // plan payload paths to redact
+	Build      func(ctx context.Context, rd Reader, p Params) (Built, error)
+}
+
+// Params is what a Build function is asked to plan.
+type Params struct {
+	Resource string
+	IDs      []string
+	Target   Target
+}
+
+func (o Op) kinds(resource string) []string {
+	if o.TargetsFor != nil {
+		return o.TargetsFor(resource)
+	}
+	return o.TargetKinds
 }
 
 const maxOutstanding = 64
@@ -100,38 +116,41 @@ func (r *Registry) For(resource string, ids []string) []Action {
 		if !ok || !contains(op.Resources, resource) || (!op.Multi && len(ids) != 1) {
 			continue
 		}
-		out = append(out, r.action(op, class, ids, Target{}, len(op.TargetKinds) == 0))
+		kinds := op.kinds(resource)
+		if (len(op.TargetKinds) > 0 || op.TargetsFor != nil) && len(kinds) == 0 {
+			continue
+		}
+		out = append(out, r.action(op, class, resource, ids, kinds, Target{}, len(kinds) == 0))
 	}
 	return out
 }
 
-func (r *Registry) action(op Op, class string, ids []string, t Target, ready bool) Action {
-	a := Action{Name: op.Name, Label: op.Label, Class: class, Destructive: class == "destructive", TargetKinds: append([]string(nil), op.TargetKinds...)}
+func (r *Registry) action(op Op, class, resource string, ids, kinds []string, t Target, ready bool) Action {
+	a := Action{Name: op.Name, Label: op.Label, Class: class, Destructive: class == "destructive", TargetKinds: append([]string(nil), kinds...)}
 	a.Preview = func(ctx context.Context) (*session.Plan, error) {
 		if !ready {
 			return nil, errors.New("this action needs a target")
 		}
-		return r.preview(ctx, op, ids, t)
+		return r.preview(ctx, op, Params{Resource: resource, IDs: ids, Target: t})
 	}
 	a.Execute = func(ctx context.Context, p *session.Plan) (Result, error) { return r.execute(ctx, p) }
 	a.Run = func(ctx context.Context, act session.Action) (Result, error) { return r.run(ctx, act) }
-	if len(op.TargetKinds) > 0 {
+	if len(kinds) > 0 {
 		a.bind = func(t Target) Action {
-			ok := contains(op.TargetKinds, t.Kind) && resolve.IsID(t.ID)
-			return r.action(op, class, ids, t, ok)
+			return r.action(op, class, resource, ids, kinds, t, contains(kinds, t.Kind) && resolve.IsID(t.ID))
 		}
 	}
 	return a
 }
 
-func (r *Registry) preview(ctx context.Context, op Op, ids []string, t Target) (*session.Plan, error) {
+func (r *Registry) preview(ctx context.Context, op Op, p Params) (*session.Plan, error) {
 	if !r.sess.Writable() {
 		return nil, errors.New("this profile does not permit tenant writes")
 	}
 	if _, ok := r.writeClass(op); !ok {
 		return nil, fmt.Errorf("%s is not a classified write", path(op))
 	}
-	b, err := op.Build(ctx, r.clients, ids, t)
+	b, err := op.Build(ctx, r.clients, p)
 	if err != nil {
 		return nil, err
 	}
@@ -151,7 +170,7 @@ func (r *Registry) preview(ctx context.Context, op Op, ids []string, t Target) (
 		return nil, err
 	}
 	nonce := hex.EncodeToString(raw[:])
-	act := session.NewAction(op.Path, ids, payload, op.Sensitive...)
+	act := session.NewAction(op.Path, p.IDs, payload, op.Sensitive...)
 	// The token rides in the action's own (hashed, never displayed) preview text,
 	// so only the holder of the confirmed action can present it to Run.
 	act.Preview += "\nToken: " + nonce
