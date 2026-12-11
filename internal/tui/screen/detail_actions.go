@@ -204,7 +204,7 @@ func (d *DetailScreen) chooserBindings() []binding.Binding {
 			hid(step("k", "G"), nil, h["k"].Key.Keys()...),
 			hid(h["g"].Handler, nil, h["g"].Key.Keys()...),
 			hid(h["G"].Handler, nil, h["G"].Key.Keys()...),
-			// Not the list's OnEnter: that wraps the intent event and the callback in a batch.
+			// Reads Selected directly rather than waiting for the list's PickListEnter event.
 			adv(groupAct, 95, "enter", "choose", []string{"enter"}, func() tea.Cmd {
 				if c, ok := d.chooser.Selected(); ok {
 					return d.chooseAction(c)
