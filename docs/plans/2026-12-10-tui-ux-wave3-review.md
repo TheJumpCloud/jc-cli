@@ -211,3 +211,106 @@ All gates ran from a scratch copy (`/tmp/r3work`) of this tree, except the two t
 - Cross-process config overwrite, which I read from the code but did not probe (B4).
 - Live OSC52 delivery to a terminal.
 - The `fix/config-write-leaks-impl` branch itself: I read its diff and its test but did not run it against the pin paths.
+
+---
+
+# R3 recheck: Wave 3 at 61eb526
+
+**Verdict: PASS.** B1–B4 are all closed. I found no new blocker. The worktree is clean (`git status` empty), and probes are in `/tmp/r3c` (scratch copy), with no network calls.
+
+## B1 — closed
+Probes: `r3c_test.go` `TestR3CTyped`, 15 cases through the App with real `KeySpace` events, all pass.
+- `My Mac Pro` typed as My, space, Mac, space, Pro gives 1 DELETE. A single rune burst containing spaces gives 1.
+- Tab, arrows and backspace across spaces give 1 once the name is re-typed correctly. Mismatches give 0.
+- `Mac ` (a real trailing space in the name) works.
+- Nothing is written for any of these: leading space, trailing space, a doubled space, case change, NBSP, `y` without `enter`, or a mismatch followed by `y`.
+- `y`/`enter` spam gives exactly 1 DELETE.
+- `delete 3 users` is covered by the t37 component tests (the confirm path was not re-run through the App).
+- **Whitespace decision:** keep exact match with no trimming. It fails closed and a name may legitimately contain spaces.
+  - Wave 4 could add an "exact, case-sensitive" hint to the prompt.
+
+## B2 — closed for delete
+**Behaviour.** I sent 37 keys during an in-flight delete. Each ended with 1 DELETE, no quit, and a "Deleted" flash that arrived afterwards.
+- esc, q, ctrl+o, H and D are refused, and `D` and `esc` also get the "Delete in progress" flash.
+- Other keys (`e`, `E`, tab, enter, `y`, `r`, `h`/`l`, `?`) do nothing harmful.
+- `F1` and `?` push help. The result still lands, and the screen is gone once help is closed.
+- ctrl+c quits.
+- Leaving works after a failed result.
+
+**Hooks.** A hook-style global returning Pop or Replace while a screen is busy is refused (the app-level backstop).
+- The home `d` alias cannot be reached, because home is not the current frame.
+
+**Mutation check.** Removing the guard fails a test every time, except the backstop.
+
+| Removed | Result |
+|---|---|
+| `refuseLeave(true)` from `q` | `TestT37LeaveRefusedDuringInFlightDelete` fails |
+| `leave(false)` from ctrl+o | fails: T31 busy, T36 busy, T37 (x2) |
+| `leave(true)` from H | fails: T37 (x2) |
+| detail `esc` binding gate | fails (T37 leave test) |
+| `app.go` intent-Pop/Replace backstop | **survives**, no test covers it |
+
+## B3 — closed
+- **Table probes.** The old R3 table probes (`TestR3TableFuzz`, `TestR3TableRawControls` and the rest) pass. Width never overflows, and no control character survives.
+- **New attack matrix.** 35 inputs (OSC52 with BEL and ST, CSI, C1 CSI/OSC, DCS, APC, PM, SOS, unterminated and bare ESC, BEL, CR, NUL, DEL, bidi, U+2028/9, NEL, invalid UTF-8, SGR from data, OSC8 hyperlink) across 22 sinks, in 4 modes.
+  - Sinks: Header, StatusBar, HelpModal, PlanView, ErrorPanel, Empty, Loading, StatCard, Sparkline, Progress, BarChart, Confirm and Table (including column titles and a Renderer).
+  - Modes: Unicode+colour, ASCII+colour, ASCII+NO_COLOR and Unicode+NO_COLOR.
+  - In plain modes there is no ESC, BEL, C1 or bidi character. In colour only SGR remains (from the styling, never from the data).
+- **Hash-skip shortcut.** The per-row hash feeds only the column-width cache. `View` renders cells live from `t.Rows`, so an in-place byte edit gives stale widths, not stale data.
+  - Nothing in `internal/tui` mutates row bytes in place, and no screen ever bumps `Revision`.
+  - Every `Rows =` assignment installs a new slice (`sortLocally`, `copyRows` and the others copy).
+  - The retained `*byte` stops the allocator reusing an old row, so a replaced row cannot alias an old one.
+  - **Rating: Low and latent.**
+
+## B4 — closed
+- **Flags and env.** `TestR3FlagLeakOnBookmarkSave` and `TestR3EnvLeakOnBookmarkSave` now pass.
+  - Run with `--force --plan --verbose --no-cache --org zzz --api-key`, then `SetTUIBookmarks` and `SavePins`. The file holds only `active_profile`, `profiles.default.api_key` and `tui.pins`.
+  - `JC_OUTPUT`, `JC_API_KEY`, `JC_ASK_API_KEY` and `JC_REGION` do not leak.
+- **Profile key.** `SetProfileField` still persists the profile `api_key`.
+- **Two processes.** A loaded the config, B rewrote the file, then A saved pins, bookmarks and a profile key.
+  - B's `active_profile`, new profile, `defaults.limit: 77`, `output` and `region` all survive. A's stale `limit: 10` is not written back.
+  - I tested this by rewriting the file between A's `Init` and its saves, not with two real processes. There is no file locking, so a true simultaneous read-modify-write is last-writer-wins. `TestR3Concurrent` passes.
+- **Only writer.** `viper.WriteConfigAs` appears only in `config.go:811`.
+
+## N5 and pins
+- **Pin order.** Mixed pin order is preserved (`TestR3Ordering`).
+- **Unknown fields.** An unknown pin field (`future: keepme`) survives a rewrite.
+- **Failures.** Corrupt, read-only and unwritable cases leave the file byte-identical, and the file mode stays 0600.
+- **Legacy bookmarks.** The legacy `tui.bookmarks` list is never resurrected after a clear.
+
+## New findings (non-blocking)
+| # | Sev | Finding | Task |
+|---|---|---|---|
+| F1 | Low-Med | **`q` quits during an in-flight form create or update.** `FormScreen` is not a `BusyScreen`, so `writing()` never sees `submitting`. Probe: edit `user01`, change a field, ctrl+s, `y`, `q`. One PUT went out and the app quit with the result discarded. ctrl+o, H and esc were safe, because the form is Dirty and esc is swallowed. Fix: `Busy() = submitting`. | T-4.4 |
+| F2 | Low | **`e`/`E` push an edit form over a detail whose delete is in flight.** The delete result is deferred until the form pops. Fix: gate `editOK` on `!d.deleting`. | T-4.3 |
+| F3 | Low | **No test covers the `app.go` intent-Pop/Replace backstop.** `homeMsg` bypasses it and is guarded only in `leave()`. This is unreachable from outside the `tui` package today, but any in-package palette emitting `homeMsg` would skip the guard. Fix: test the backstop and guard the `homeMsg` case. | T-5.9, T-6.3 |
+| F4 | Low | **PlanView, Confirm and the other composed-string sinks sanitize the whole composed string.** A raw target containing an unterminated OSC eats the trusted `| Org: ProdOrg | Count: 1` text on the same line. It is unreachable through `Plan.Details`, because `SanitizeArgv` hides odd arguments. Fix: sanitize each field, then compose. | T-4.4 |
+| F5 | Low | **Detail delete prompt prints `deleteInput` unsanitized.** A pasted ESC reaches the terminal; it is self-inflicted. The Wave 4 audit already lists screen sinks like this. | T-4.3 |
+| F6 | Low | **`SaveTUIBookmarks` warnings about dropped legacy entries are not shown in the TUI.** Only `jc doctor` shows them. | T-4.6 |
+| F7 | Info | **Capital `Y` confirms a no-phrase plan** (pre-existing, `ToLower`). | T-4.5 |
+
+## Divergence from 92b7706
+- **Identical.** `PersistSet`, `writeConfig`, `insights.go`, `dashboard_config.go` and the core persist tests are the same on both sides.
+- **Different.**
+  1. `TUIBookmarks()` and `SetTUIBookmarks()` in `config.go` read and write `tui.pins` (via `tui_pins.go`). 92b7706 does `PersistSet("tui.bookmarks")`.
+     - The legacy `tui.bookmarks` list is migrated on first save and then left stale, never rewritten.
+     - An older `jc` binary reads the stale legacy list.
+     - A newer pin edit that an older binary overwrites in `tui.bookmarks` is ignored once `tui.pins` exists.
+     - Expect a merge conflict in `config.go` at those two functions.
+  2. `doctor.go` appends `LegacyBookmarkWarnings()`.
+  3. `persist_test.go` has a 3-line assertion change, because bookmarks now land in `tui.pins`.
+  4. `config_persist_test.go` adds `TestTUISaves_DoNotPersistFlagsOrEnv`.
+  5. `tui_pins.go` and its tests exist only on this branch.
+- **Missing.** Nothing from 92b7706 is missing here.
+
+## Gates
+All pass, run in the worktree.
+- `go build ./... && go test -count=1 ./...`: pass.
+- `NO_COLOR=1` and `JC_TUI_ASCII=1` with `./internal/tui/...`: pass.
+- `go test -race -count=1 ./internal/api/... ./internal/tui/...`: pass.
+- `-count=3 -run 'UX|T36|T37'`: pass.
+- `TestWriteGuardMatrix`: 198 subtests plus the parent, so 199 PASS lines.
+- `go vet ./...`: clean.
+- `gofmt -l internal`: empty.
+
+Not checked: real-terminal decoding of KeySpace and F2 (no PTY), and truly simultaneous two-process writes.
