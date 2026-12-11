@@ -50,7 +50,8 @@ type DetailScreen struct {
 	extraFields int // fields "all fields" would add; it is offered only if > 0
 	allFields   bool
 	direct      bool   // reached without its list on the trail: the title names the type
-	err         string // last action error (a failed delete), shown as a banner
+	err         string // last action error (a failed delete or action), shown as a banner
+	errWhat     string // what failed; empty means "Delete failed"
 
 	width  int
 	height int
@@ -65,6 +66,17 @@ type DetailScreen struct {
 	confirm    *component.Confirm
 	pending    tea.Cmd // command produced by the confirmation callback
 	ran        bool    // the callback ran during the current confirmKey
+
+	// Actions (detail_actions.go).
+	chooser        *component.PickList[actionChoice]
+	actPick        *actionPick
+	actPreviewing  bool // an action's review (reads only) is in flight
+	actRunning     bool // an action's writes are in flight
+	actGen         int64
+	actCancel      context.CancelFunc
+	actLabel       string
+	confirmCaption string // the heading above the open plan
+	confirmVerb    string // what y does, for the footer
 
 	// Associations tab state.
 	activeTab      int // 0=fields, 1=associations
@@ -96,6 +108,7 @@ var (
 func (d *DetailScreen) SetSession(s *session.Session) {
 	d.session = s
 	d.dropConfirm()
+	d.closeActions()
 }
 
 // NewDetailScreen creates a detail screen for a specific resource.
@@ -277,13 +290,13 @@ func (d *DetailScreen) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 	case tui.RefreshListMsg:
 		// A write elsewhere (the edit form) changed this object.
-		if d.data == nil || d.deleting || d.deleted {
+		if d.data == nil || d.inflight() || d.deleted {
 			return d, nil
 		}
 		return d, d.loadDetail(true)
 
 	case spinner.TickMsg:
-		if d.loading || d.refreshing || d.assocLoading {
+		if d.loading || d.refreshing || d.assocLoading || d.actBusy() {
 			var cmd tea.Cmd
 			d.spinner, cmd = d.spinner.Update(msg)
 			d.frame++
@@ -321,6 +334,27 @@ func (d *DetailScreen) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		d.enrichAssocRows()
 		return d, nil
 
+	case detailOpenActionsMsg:
+		if msg.id != d.id {
+			return d, nil
+		}
+		return d, d.openChooser()
+
+	case detailActionPreviewMsg:
+		if msg.gen != d.actGen {
+			if msg.plan != nil {
+				msg.plan.Invalidate() // a review nobody can confirm any more
+			}
+			return d, nil
+		}
+		return d, d.actionPreviewed(msg)
+
+	case detailActionResultMsg:
+		if msg.gen != d.actGen {
+			return d, nil
+		}
+		return d, d.actionDone(msg)
+
 	case fetch.MutationResultMsg:
 		if msg.Generation != d.deleteGen {
 			return d, nil
@@ -328,7 +362,7 @@ func (d *DetailScreen) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		d.dropConfirm()
 		d.deleting = false
 		if msg.Err != nil {
-			d.err = msg.Err.Error()
+			d.errWhat, d.err = "", msg.Err.Error()
 			return d, nil
 		}
 		d.deleted = true
@@ -344,6 +378,8 @@ func (d *DetailScreen) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return d, cmd
 		}
 		switch {
+		case d.chooser != nil:
+			return d, nil // the chooser owns every key; its bindings handled the ones it uses
 		case d.exporting:
 			d.exporting = false // any other key cancels the format prompt
 			return d, nil
@@ -378,6 +414,10 @@ func (d *DetailScreen) Dispose() {
 		d.loadCancel()
 	}
 	d.dropConfirm()
+	d.closeActions()
+	if d.actCancel != nil {
+		d.actCancel()
+	}
 }
 
 func (d *DetailScreen) dropConfirm() {
@@ -407,7 +447,7 @@ func (d *DetailScreen) deletePhrase() string {
 // every refusal explains itself. The plan is bound to this object's ID: a
 // confirmation after the screen points elsewhere writes nothing.
 func (d *DetailScreen) beginDelete() tea.Cmd {
-	if d.data == nil || !hasVerb(d.entry.Schema.Verbs, "delete") || d.deleting {
+	if d.data == nil || !hasVerb(d.entry.Schema.Verbs, "delete") || d.inflight() || d.actPreviewing {
 		return nil
 	}
 	payload, _ := json.Marshal(map[string]string{"operation": "delete", "id": d.id})
@@ -426,6 +466,8 @@ func (d *DetailScreen) beginDelete() tea.Cmd {
 	before, _ := json.Marshal(map[string]string{"id": d.id})
 	plan := session.NewPlan(d.session, a, before, d.deletePhrase())
 	d.confirm = component.NewConfirm(d.session, plan, d.runDelete)
+	d.confirmCaption = fmt.Sprintf("Delete \"%s\" (%s)", safe(d.deleteLabel()), strings.ToLower(d.kind()))
+	d.confirmVerb = "delete"
 	d.confirm.SetSize(max(d.width, 80), max(d.height-4, 12))
 	d.confirming = true
 	return nil
@@ -494,8 +536,8 @@ func (d *DetailScreen) edit() (tea.Cmd, bool) {
 	if d.data == nil || !hasVerb(d.entry.Schema.Verbs, "update") {
 		return nil, false
 	}
-	if d.deleting {
-		return teach("Delete in progress, wait for it to finish")(), false
+	if d.inflight() {
+		return teach(d.inflightText())(), false
 	}
 	if !writable(d.session) {
 		return writeBlockedFlash(d.session, ""), false
@@ -591,7 +633,7 @@ func (d *DetailScreen) confirmBindings() []binding.Binding {
 		}
 	}
 	return []binding.Binding{
-		adv(groupAct, 90, "y", "delete", []string{"y"}, fwd(keyRune('y')), nil),
+		adv(groupAct, 90, "y", d.confirmVerb, []string{"y"}, fwd(keyRune('y')), nil),
 		hid(fwd(keyRune('n')), nil, "n"),
 		esc,
 	}
@@ -611,6 +653,8 @@ func (d *DetailScreen) Bindings() []binding.Binding {
 			adv(groupAct, 80, "J", "json file", []string{"J"}, J, nil),
 			adv(groupAct, 70, "esc", "cancel", []string{"esc"}, func() tea.Cmd { d.exporting = false; return nil }, nil),
 		}
+	case d.chooser != nil:
+		return d.chooserBindings()
 	case d.confirming:
 		return d.confirmBindings()
 	}
@@ -618,7 +662,7 @@ func (d *DetailScreen) Bindings() []binding.Binding {
 	fields := d.activeTab == 0
 	canEdit := loaded && hasVerb(d.entry.Schema.Verbs, "update")
 	canDelete := loaded && hasVerb(d.entry.Schema.Verbs, "delete")
-	editOK := canEdit && !d.deleting && registryWriteAvailable(d.session, d.entry, "update")
+	editOK := canEdit && !d.inflight() && registryWriteAvailable(d.session, d.entry, "update")
 	deleteOK := canDelete && registryWriteAvailable(d.session, d.entry, "delete")
 	edit := func() tea.Cmd { c, _ := d.edit(); return c }
 	editAlias := func() tea.Cmd {
@@ -644,22 +688,24 @@ func (d *DetailScreen) Bindings() []binding.Binding {
 	if d.loadErr != nil {
 		refreshDesc = "retry"
 	}
-	// While a delete is in flight, back, delete and edit only explain; the result must land.
-	inflight := teach("Delete in progress, wait for it to finish")
+	// While a write is in flight, back, delete, edit and actions only explain; the result must land.
+	inflight := func() tea.Cmd { return teach(d.inflightText())() }
 	bs := []binding.Binding{
-		hid(popCmd, func() bool { return !d.deleting }, "esc"),
-		hid(inflight, func() bool { return d.deleting }, "esc", "D", "e", "E"),
+		hid(popCmd, func() bool { return !d.inflight() }, "esc"),
+		hid(inflight, d.inflight, "esc", "D", "e", "E", "A", "."),
 		hid(teach("Delete moved to D"), nil, "d"),
 		adv(tabGroup, 85, "tab", tabDesc, []string{"tab"}, d.toggleTab, func() bool { return len(d.assocTargets) > 0 && loaded }),
 	}
 	if fields {
 		bs = append(bs,
-			adv(groupAct, 70, "D", "delete", []string{"D"}, d.beginDelete, func() bool { return deleteOK && !d.deleting }),
-			hid(d.beginDelete, func() bool { return canDelete && !deleteOK && !d.deleting }, "D"),
+			adv(groupAct, 70, "D", "delete", []string{"D"}, d.beginDelete, func() bool { return deleteOK && !d.inflight() }),
+			hid(d.beginDelete, func() bool { return canDelete && !deleteOK && !d.inflight() }, "D"),
 		)
 	} else {
+		_, _, linkOK := d.selectedLink()
 		bs = append(bs,
-			hid(teach("Remove link arrives in a later update"), nil, "D"),
+			adv(groupAct, 70, "D", "remove link", []string{"D"}, d.removeLink, func() bool { return linkOK && !d.inflight() && !d.actPreviewing }),
+			hid(d.removeLinkBlocked, func() bool { return !linkOK && !d.inflight() }, "D"),
 			adv(groupNav, 88, "enter", "open", []string{"enter"}, d.openAssocDetail, func() bool { return len(d.assocTable.Rows) > 0 && !d.assocLoading }),
 			adv(groupNav, 86, "h/l", "target type", []string{"h", "left"}, func() tea.Cmd { return d.cycleTarget(-1) }, nil),
 			hid(func() tea.Cmd { return d.cycleTarget(1) }, nil, "l", "right"),
@@ -696,7 +742,7 @@ func (d *DetailScreen) Bindings() []binding.Binding {
 	case "ad":
 		bs = append(bs, adv(groupNav, 74, "t", "translation rules", []string{"t"}, d.translationRules, func() bool { return loaded && d.id != "" }))
 	}
-	if loaded {
+	if loaded && !d.inflight() && !d.actPreviewing {
 		bs = append(bs, providerBindings(d.session, DetailObject{ResourceKey: d.entry.Key, ID: d.id, Name: d.name, Data: d.data}, bs)...)
 	}
 	return bs
@@ -730,18 +776,20 @@ func (d *DetailScreen) translationRules() tea.Cmd {
 }
 
 // Busy lights the header activity indicator while a read or a delete is in flight.
-func (d *DetailScreen) Busy() bool { return d.loading || d.refreshing || d.assocLoading || d.deleting }
+func (d *DetailScreen) Busy() bool {
+	return d.loading || d.refreshing || d.assocLoading || d.deleting || d.actBusy()
+}
 
-// SafeToLeave is false only while a delete is in flight; leaving mid-read just
-// drops the stale result.
-func (d *DetailScreen) SafeToLeave() bool { return !d.deleting }
+// SafeToLeave is false only while a write (a delete or an action) is in flight;
+// leaving mid-read or mid-review just drops the stale result.
+func (d *DetailScreen) SafeToLeave() bool { return !d.inflight() }
 
 func (d *DetailScreen) writeBlocked(err error) tea.Cmd {
 	return writeBlockedFlash(d.session, safe(err.Error()))
 }
 
-// Confirming reports a delete or export prompt, which owns the next key.
-func (d *DetailScreen) Confirming() bool { return d.confirming || d.exporting }
+// Confirming reports a plan, the action chooser or the export prompt, which owns the next key.
+func (d *DetailScreen) Confirming() bool { return d.confirming || d.exporting || d.chooser != nil }
 
 // TextInputActive is true while the delete plan takes a typed name, so q and
 // ? are part of the name rather than quit and help.

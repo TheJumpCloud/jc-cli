@@ -31,9 +31,11 @@ func (d *DetailScreen) View() string {
 	if d.exporting {
 		bottom = append(bottom, style.Help.Render(cellTrunc("Export: [j]son clipboard  [J]son file  [esc] cancel", w)))
 	}
+	if d.chooser != nil {
+		return d.chooserView(top, w)
+	}
 	if d.confirming && d.confirm != nil {
-		caption := fmt.Sprintf("Delete \"%s\" (%s)", safe(d.deleteLabel()), strings.ToLower(d.kind()))
-		top = append(top, style.Error.Render(cellTrunc(caption, w)))
+		top = append(top, style.Error.Render(cellTrunc(d.confirmCaption, w)))
 		h := 16
 		if d.height > 0 {
 			h = max(d.height-len(top), 1)
@@ -157,8 +159,18 @@ func (d *DetailScreen) bannerLines(w int) []string {
 	case d.refreshing:
 		out = append(out, style.DimRow.Render(cellTrunc("Showing cached data"+age+"; refreshing", w)))
 	}
+	switch {
+	case d.actRunning:
+		out = append(out, style.DimRow.Render(cellTrunc(safe(d.actLabel)+": sending to JumpCloud, wait for the result", w)))
+	case d.actPreviewing:
+		out = append(out, style.DimRow.Render(cellTrunc(safe(d.actLabel)+": preparing the review", w)))
+	}
 	if d.err != "" {
-		out = append(out, style.Error.Render(cellTrunc("Delete failed: "+safe(d.err), w)))
+		what := d.errWhat
+		if what == "" {
+			what = "Delete failed"
+		}
+		out = append(out, style.Error.Render(cellTrunc(safe(what)+": "+safe(d.err), w)))
 	}
 	return out
 }

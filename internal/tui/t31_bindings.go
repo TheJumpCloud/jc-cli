@@ -84,7 +84,7 @@ func flashCmdMsg(text string) tea.Cmd {
 // wait is short and ctrl+c remains the explicit hard quit.
 func (a *App) refuseLeave(quitting bool) tea.Cmd {
 	if a.writing(a.nav.frames) {
-		return flashCmdMsg("Delete in progress, wait for it to finish (ctrl+c quits now)")
+		return flashCmdMsg("Write in progress, wait for it to finish (ctrl+c quits now)")
 	}
 	if !quitting && !a.canLeave() {
 		return flashCmdMsg("Finish work or save the draft before leaving")
