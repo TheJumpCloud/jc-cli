@@ -395,14 +395,13 @@ func writePins(next []Pin) error {
 	if err := checkConfigWritable(); err != nil {
 		return err
 	}
-	maps := make([]map[string]any, len(next))
+	maps := make([]any, len(next)) // []any, the shape viper reads back from YAML
 	for i, p := range next {
 		maps[i] = p.toMap()
 	}
 
 	prev, wasSet := viper.Get(pinsKey), viper.IsSet(pinsKey)
-	viper.Set(pinsKey, maps)
-	if err := persist(pinsKey, maps); err != nil {
+	if err := PersistSet(pinsKey, maps); err != nil {
 		if wasSet {
 			viper.Set(pinsKey, prev)
 		} else {

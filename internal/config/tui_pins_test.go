@@ -458,8 +458,12 @@ func TestPins_LegacyInvalidWarned(t *testing.T) {
 	if w := LegacyBookmarkWarnings(); len(w) != 1 || !strings.Contains(w[0], "bad key") {
 		t.Fatalf("warnings = %v", w)
 	}
-	if err := SetTUIBookmarks([]string{"users"}); err != nil {
+	w, err := SaveTUIBookmarks([]string{"users"})
+	if err != nil {
 		t.Fatal(err)
+	}
+	if len(w) != 1 || !strings.Contains(w[0], "bad key") {
+		t.Fatalf("returned warnings = %v", w)
 	}
 	if w := LegacyBookmarkWarnings(); w != nil {
 		t.Fatalf("typed pins exist; warnings = %v", w)

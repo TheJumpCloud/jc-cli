@@ -615,9 +615,18 @@ func TUIBookmarks() []string {
 // stay are updated in place, removed ones are dropped, and new ones go right
 // after the last stored resource pin (at the front if there was none).
 func SetTUIBookmarks(keys []string) error {
+	_, err := SaveTUIBookmarks(keys)
+	return err
+}
+
+// SaveTUIBookmarks is SetTUIBookmarks that also returns the legacy bookmark
+// entries that could not become pins (computed before the save, while the
+// legacy list is still the source).
+func SaveTUIBookmarks(keys []string) (warnings []string, err error) {
+	warnings = LegacyBookmarkWarnings()
 	all, err := loadAllPins()
 	if err != nil {
-		return err
+		return warnings, err
 	}
 	want := map[string]bool{}
 	var added []string // wanted keys that are not stored yet, in the given order
@@ -655,7 +664,7 @@ func SetTUIBookmarks(keys []string) error {
 			next = append(next, newPins()...)
 		}
 	}
-	return writePins(next)
+	return warnings, writePins(next)
 }
 
 // IsValidConfigKey returns true if key is a known config key.
