@@ -172,9 +172,13 @@ func (a *App) update(msg tea.Msg, origin FrameScope) tea.Cmd {
 			}
 		}
 	}
-	// A key-driven pop obeys the same guard as q, ctrl+o and H.
-	if _, ok := msg.(PopScreenMsg); ok && intent && a.nav.Depth() > 0 && a.writing(a.nav.frames[a.nav.Depth()-1:]) {
-		return a.refuseLeave(false)
+	// A key-driven pop or replace (esc, any InstallGlobal) obeys the same guard
+	// as q, ctrl+o and H: it must not discard a write's result.
+	switch msg.(type) {
+	case PopScreenMsg, ReplaceScreenMsg:
+		if intent && a.nav.Depth() > 0 && a.writing(a.nav.frames[a.nav.Depth()-1:]) {
+			return a.refuseLeave(false)
+		}
 	}
 	if origin.id != 0 {
 		switch msg.(type) {

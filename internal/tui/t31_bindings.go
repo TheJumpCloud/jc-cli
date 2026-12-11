@@ -78,12 +78,12 @@ func flashCmdMsg(text string) tea.Cmd {
 	return func() tea.Msg { return FlashMsg{Text: text, Severity: component.Warn} }
 }
 
-// refuseLeave is the one guard for quit, back, home and pop. It returns a
-// flash command when leaving is not allowed, else nil. ctrl+c bypasses it.
-// Decision: quit during a write is refused, not deferred; waiting is short and
-// ctrl+c remains the explicit hard quit.
+// refuseLeave is the one guard for quit, back, home and key-driven pops. It
+// returns a flash command when leaving is not allowed, else nil. ctrl+c skips
+// it. Decision: a write in flight refuses quit instead of deferring it; the
+// wait is short and ctrl+c remains the explicit hard quit.
 func (a *App) refuseLeave(quitting bool) tea.Cmd {
-	if a.writing(a.nav.frames) && quitting {
+	if a.writing(a.nav.frames) {
 		return flashCmdMsg("Delete in progress, wait for it to finish (ctrl+c quits now)")
 	}
 	if !quitting && !a.canLeave() {
