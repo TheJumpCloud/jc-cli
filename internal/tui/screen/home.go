@@ -36,6 +36,7 @@ type gridCell struct {
 const (
 	minGridCols  = 80
 	wideGridCols = 120
+	maxColWidth  = 48
 )
 
 // HomeScreen shows a categorized grid of registry entries, a Pinned row above
@@ -704,7 +705,7 @@ func (h *HomeScreen) viewGridMode() string {
 	}
 
 	cols := h.buildColumns()
-	colW := max(20, w/h.columns)
+	colW := max(20, min(w/h.columns, maxColWidth)) // wider columns only push the markers away from the names
 	rendered := make([][]string, len(cols))
 	selLine, height := 0, 0
 	for c, col := range cols {
