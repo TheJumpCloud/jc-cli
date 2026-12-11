@@ -2,59 +2,76 @@ package screen
 
 import (
 	"encoding/json"
-	"fmt"
+	"sort"
 	"strconv"
 	"strings"
 
 	"github.com/TheJumpCloud/jc-cli/internal/schema"
 	"github.com/TheJumpCloud/jc-cli/internal/tui"
+	"github.com/TheJumpCloud/jc-cli/internal/tui/binding"
+	"github.com/TheJumpCloud/jc-cli/internal/tui/component"
 	"github.com/TheJumpCloud/jc-cli/internal/tui/fetch"
 	"github.com/TheJumpCloud/jc-cli/internal/tui/session"
 	"github.com/TheJumpCloud/jc-cli/internal/tui/style"
 	"github.com/charmbracelet/bubbles/spinner"
 	"github.com/charmbracelet/bubbles/textinput"
 	tea "github.com/charmbracelet/bubbletea"
+	"github.com/charmbracelet/x/ansi"
 )
 
 // formField holds the state for a single editable field.
 type formField struct {
 	def         schema.FieldDef
+	label       string
 	input       textinput.Model
 	boolVal     bool
-	boolTouched bool   // tracks whether user explicitly toggled the bool
-	original    string // for edit change detection
+	boolTouched bool     // tracks whether user explicitly toggled the bool
+	original    string   // for edit change detection
+	secret      bool     // masked on screen and redacted from every preview
+	synthetic   bool     // added by the form, not in the schema (password pair)
+	enum        []string // closed option list declared by the schema description
 }
 
 // FormScreen provides a create/edit form for a resource.
 type FormScreen struct {
-	entry         tui.ResourceEntry
-	mode          string // "create" or "edit"
-	editID        string // populated in edit mode
-	fields        []formField
-	focusIdx      int
-	fetcher       *fetch.Fetcher
-	generation    int64
-	submitting    bool
-	err           string
-	width         int
-	height        int
-	spinner       spinner.Model
-	session       *session.Session
-	plan          *session.Action
-	authorization *session.Authorization
+	entry      tui.ResourceEntry
+	mode       string // "create" or "edit"
+	editID     string // populated in edit mode
+	editName   string
+	fields     []formField
+	complex    []string // schema fields the form cannot edit (arrays, objects)
+	focusIdx   int
+	problems   map[int]string // validation problems by field index
+	fetcher    *fetch.Fetcher
+	fetcherSet bool
+	generation int64
+	submitting bool
+	err        string
+	width      int
+	height     int
+	spinner    spinner.Model
+	session    *session.Session
+
+	confirm    *component.Confirm // the plan, or the discard question
+	approved   *session.Action    // set by the plan's confirmation callback
+	discarded  bool               // set by the discard confirmation callback
+	discarding bool               // confirm is the discard question, not a plan
 }
 
+// SetSession attaches the session; its fetcher is used unless one was injected.
 func (f *FormScreen) SetSession(s *session.Session) {
 	f.session = s
-	f.plan = nil
-	f.authorization = nil
+	f.confirm, f.approved = nil, nil
+	if s != nil && s.Fetcher() != nil && !f.fetcherSet {
+		f.fetcher = s.Fetcher()
+	}
 }
 
 // NewFormScreen creates a form screen.
 // data is nil for create mode; for edit mode it contains the current resource JSON.
 func NewFormScreen(entry tui.ResourceEntry, mode string, data json.RawMessage) *FormScreen {
 	s := spinner.New()
-	s.Spinner = spinner.Dot
+	s.Spinner = style.Glyphs().Spinner
 	s.Style = style.Spinner
 
 	// Parse existing data for edit mode.
@@ -63,7 +80,7 @@ func NewFormScreen(entry tui.ResourceEntry, mode string, data json.RawMessage) *
 		_ = json.Unmarshal(data, &obj)
 	}
 
-	var editID string
+	var editID, editName string
 	if mode == "edit" && obj != nil {
 		if raw, ok := obj[entry.Schema.IDField]; ok {
 			var id string
@@ -71,45 +88,41 @@ func NewFormScreen(entry tui.ResourceEntry, mode string, data json.RawMessage) *
 				editID = id
 			}
 		}
+		if raw, ok := obj[entry.Schema.NameField]; ok {
+			editName = extractStringValue(raw)
+		}
 	}
 
 	var fields []formField
 	for _, fd := range entry.Schema.Fields {
-		// Skip the ID field — it's not user-editable.
-		if fd.Name == entry.Schema.IDField {
+		// Skip the ID field, server-generated fields and fields that cannot
+		// change after create (the schema says so in the description).
+		if fd.Name == entry.Schema.IDField || fd.ReadOnly {
 			continue
 		}
-		// Skip server-generated read-only fields.
-		if fd.ReadOnly {
+		if mode == "edit" && strings.Contains(fd.Description, "cannot be changed") {
 			continue
 		}
-		// Skip complex types that can't be edited as simple text.
-		if fd.Type == "array" || fd.Type == "object" {
+		// Complex types cannot be edited as simple text.
+		if fd.Type == "array" || fd.Type == "object" || strings.HasSuffix(fd.Type, "[]") {
 			continue
 		}
 
-		ti := textinput.New()
-		ti.Placeholder = fd.Description
-		ti.CharLimit = 256
-
-		ff := formField{
-			def:   fd,
-			input: ti,
+		ff := formField{def: fd, label: humanLabel(fd.Name), enum: enumOptions(fd.Description), secret: secretField(fd)}
+		ff.input = newFormInput(fd.Required)
+		if ff.secret {
+			ff.input.EchoMode = textinput.EchoPassword
 		}
 
 		// Pre-populate for edit mode.
-		if obj != nil {
+		if obj != nil && !ff.secret {
 			if raw, ok := obj[fd.Name]; ok && string(raw) != "null" {
 				switch fd.Type {
 				case "bool":
 					var b bool
 					if json.Unmarshal(raw, &b) == nil {
 						ff.boolVal = b
-						if b {
-							ff.original = "true"
-						} else {
-							ff.original = "false"
-						}
+						ff.original = strconv.FormatBool(b)
 					}
 				default:
 					val := extractStringValue(raw)
@@ -118,29 +131,22 @@ func NewFormScreen(entry tui.ResourceEntry, mode string, data json.RawMessage) *
 				}
 			}
 		}
-
 		fields = append(fields, ff)
 	}
+	// Required fields first; schema order within each group.
+	sort.SliceStable(fields, func(i, j int) bool { return fields[i].def.Required && !fields[j].def.Required })
 
 	// Add password + confirmation fields for user create.
 	if entry.Key == "users" && mode == "create" {
-		pwInput := textinput.New()
-		pwInput.Placeholder = "Set user password"
-		pwInput.CharLimit = 256
-		pwInput.EchoMode = textinput.EchoPassword
-		fields = append(fields, formField{
-			def:   schema.FieldDef{Name: "password", Type: "string", Description: "Set user password"},
-			input: pwInput,
-		})
-
-		confirmInput := textinput.New()
-		confirmInput.Placeholder = "Confirm password"
-		confirmInput.CharLimit = 256
-		confirmInput.EchoMode = textinput.EchoPassword
-		fields = append(fields, formField{
-			def:   schema.FieldDef{Name: "password_confirm", Type: "string", Description: "Confirm password"},
-			input: confirmInput,
-		})
+		for _, p := range []struct{ name, desc string }{
+			{"password", "Initial password; leave blank to let the user set their own"},
+			{"password_confirm", "Type the password again"},
+		} {
+			ff := formField{def: schema.FieldDef{Name: p.name, Type: "string", Description: p.desc}, label: humanLabel(p.name), secret: true, synthetic: true}
+			ff.input = newFormInput(false)
+			ff.input.EchoMode = textinput.EchoPassword
+			fields = append(fields, ff)
+		}
 	}
 
 	// Focus the first field.
@@ -148,14 +154,30 @@ func NewFormScreen(entry tui.ResourceEntry, mode string, data json.RawMessage) *
 		fields[0].input.Focus()
 	}
 
-	return &FormScreen{
-		entry:   entry,
-		mode:    mode,
-		editID:  editID,
-		fields:  fields,
-		fetcher: fetch.NewFetcher(),
-		spinner: s,
+	f := &FormScreen{
+		entry:    entry,
+		mode:     mode,
+		editID:   editID,
+		editName: editName,
+		fields:   fields,
+		complex:  skippedComplex(entry),
+		problems: map[int]string{},
+		fetcher:  fetch.NewFetcher(),
+		spinner:  s,
 	}
+	f.updateFieldWidths()
+	return f
+}
+
+func newFormInput(required bool) textinput.Model {
+	ti := textinput.New()
+	ti.Prompt = ""
+	ti.Placeholder = "(optional)"
+	if required {
+		ti.Placeholder = "(required)"
+	}
+	ti.CharLimit = 256
+	return ti
 }
 
 // extractStringValue converts a json.RawMessage to a display string.
@@ -197,31 +219,108 @@ func (f *FormScreen) Dirty() bool {
 	return false
 }
 
-// Confirming reports the plan prompt, which owns the next key.
-func (f *FormScreen) Confirming() bool { return f.plan != nil }
+// Busy is true while a save is in flight, so q cannot quit and drop the result.
+func (f *FormScreen) Busy() bool { return f.submitting }
 
-// HelpKeys advertises the confirm key while the plan is up.
-func (f *FormScreen) HelpKeys() string {
-	if f.plan != nil {
-		return "y:confirm"
-	}
-	return ""
-}
+// Confirming reports the plan or discard prompt, which owns the next key.
+func (f *FormScreen) Confirming() bool { return f.confirm != nil }
+
+// HelpKeys is the legacy hint string, derived from Bindings.
+func (f *FormScreen) HelpKeys() string { return hints(f.Bindings()) }
 
 // SetFetcher allows injecting a custom fetcher (for tests).
 func (f *FormScreen) SetFetcher(ft *fetch.Fetcher) {
-	f.fetcher = ft
+	f.fetcher, f.fetcherSet = ft, true
 }
 
+// Title is "New user" or "Edit user jdoe".
 func (f *FormScreen) Title() string {
 	if f.mode == "edit" {
-		return "Edit " + f.entry.DisplayName
+		t := "Edit " + formNoun(f.entry)
+		if n := safe(f.editName); n != "" {
+			t += " " + n
+		}
+		return t
 	}
-	return "New " + f.entry.DisplayName
+	return "New " + formNoun(f.entry)
 }
 
 func (f *FormScreen) Init() tea.Cmd {
 	return tea.Batch(textinput.Blink, f.spinner.Tick)
+}
+
+func (f *FormScreen) focused() *formField {
+	if f.focusIdx < 0 || f.focusIdx >= len(f.fields) {
+		return nil
+	}
+	return &f.fields[f.focusIdx]
+}
+
+func (f *FormScreen) boolFocused() bool {
+	ff := f.focused()
+	return ff != nil && ff.def.Type == "bool"
+}
+
+// Bindings are the keys of the current mode; footer, help and dispatch share them.
+// j and k are never bound: they are text.
+func (f *FormScreen) Bindings() []binding.Binding {
+	switch {
+	case f.submitting:
+		return []binding.Binding{hid(teach("Saving, wait for it to finish"), nil, "esc")}
+	case f.confirm != nil:
+		return []binding.Binding{
+			adv(groupAct, 100, "y", "confirm", []string{"y", "Y"}, func() tea.Cmd { return f.confirmKey(keyRune('y')) }, nil),
+			adv(groupAct, 90, "n/esc", "cancel", []string{"n", "N", "esc"}, func() tea.Cmd {
+				return f.confirmKey(tea.KeyMsg{Type: tea.KeyEsc})
+			}, nil),
+		}
+	}
+	verb := f.verb()
+	writeOK := func() bool { return registryWriteAvailable(f.session, f.entry, verb) }
+	last := func() bool { return len(f.fields) == 0 || f.focusIdx == len(f.fields)-1 }
+	hasFields := func() bool { return len(f.fields) > 1 }
+	enterDesc := "next field"
+	if last() {
+		enterDesc = "save"
+	}
+	return []binding.Binding{
+		adv(groupAct, 100, "ctrl+s", "save", []string{"ctrl+s"}, f.submit, writeOK),
+		hid(func() tea.Cmd { return writeBlockedFlash(f.session, "no authorizable CLI path for "+verb) }, func() bool { return !writeOK() }, "ctrl+s"),
+		adv(groupNav, 90, "tab", "next field", []string{"tab", "down"}, func() tea.Cmd { f.moveFocus(1); return nil }, hasFields),
+		adv(groupNav, 80, "shift+tab", "prev field", []string{"shift+tab", "up"}, func() tea.Cmd { f.moveFocus(-1); return nil }, hasFields),
+		adv(groupAct, 85, "space", "toggle", []string{" ", "left", "right"}, f.toggleBool, f.boolFocused),
+		adv(groupNav, 70, "enter", enterDesc, []string{"enter"}, f.enter, nil),
+		adv(groupNav, 50, "esc", "cancel", []string{"esc"}, f.leave, nil),
+		hid(f.leave, nil, "ctrl+o"),
+	}
+}
+
+func (f *FormScreen) toggleBool() tea.Cmd {
+	if ff := f.focused(); ff != nil && ff.def.Type == "bool" {
+		ff.boolVal = !ff.boolVal
+		ff.boolTouched = true
+	}
+	return nil
+}
+
+// enter moves to the next field, and saves from the last one.
+func (f *FormScreen) enter() tea.Cmd {
+	if len(f.fields) == 0 || f.focusIdx == len(f.fields)-1 {
+		return f.submit()
+	}
+	f.moveFocus(1)
+	return nil
+}
+
+// leave goes back, asking first when there are unsaved changes.
+func (f *FormScreen) leave() tea.Cmd {
+	if !f.Dirty() {
+		return popCmd()
+	}
+	f.confirm = component.NewSimpleConfirm("Discard changes?", func() { f.discarded = true })
+	f.discarding = true
+	f.sizeConfirm()
+	return nil
 }
 
 func (f *FormScreen) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
@@ -230,6 +329,7 @@ func (f *FormScreen) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		f.width = msg.Width
 		f.height = msg.Height
 		f.updateFieldWidths()
+		f.sizeConfirm()
 		return f, nil
 
 	case fetch.MutationResultMsg:
@@ -238,15 +338,19 @@ func (f *FormScreen) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		f.submitting = false
 		if msg.Err != nil {
-			f.err = msg.Err.Error()
+			f.err = safe(msg.Err.Error())
 			return f, nil
 		}
 		action := "Created"
 		if f.mode == "edit" {
 			action = "Updated"
 		}
+		text := action + " " + formNoun(f.entry)
+		if n := safe(f.savedName(msg.Data)); n != "" {
+			text += " " + n
+		}
 		return f, tea.Batch(
-			func() tea.Msg { return tui.FlashMsg{Text: action + " " + f.entry.DisplayName} },
+			func() tea.Msg { return tui.FlashMsg{Text: text} },
 			func() tea.Msg { return tui.PopScreenMsg{} },
 			func() tea.Msg { return tui.RefreshListMsg{} },
 		)
@@ -263,358 +367,117 @@ func (f *FormScreen) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if f.submitting {
 			return f, nil
 		}
-		if f.plan != nil {
-			switch msg.String() {
-			case "y":
-				auth, err := f.session.Authorize(*f.plan)
-				if err != nil {
-					f.err = err.Error()
-					f.plan = nil
-					return f, nil
-				}
-				f.authorization = auth
-				return f, f.submit()
-			case "esc":
-				f.plan = nil
-				return f, nil
-			default:
-				f.plan = nil
-				return f, nil
-			}
+		if f.confirm != nil {
+			return f, f.confirmKey(msg)
 		}
-
-		switch msg.String() {
-		case "ctrl+s":
-			verb := "create"
-			if f.mode == "edit" {
-				verb = "update"
-			}
-			if !registryWriteAvailable(f.session, f.entry, verb) {
-				return f, writeBlockedFlash(f.session, "no authorizable CLI path for "+verb)
-			}
-			return f, f.submit()
-
-		case "esc":
-			return f, func() tea.Msg { return tui.PopScreenMsg{} }
-
-		case "up":
-			f.moveFocus(-1)
-			return f, nil
-
-		case "k":
-			// 'k' navigates unless active field is a text input (non-bool).
-			if len(f.fields) > 0 && f.fields[f.focusIdx].def.Type != "bool" {
-				var cmd tea.Cmd
-				f.fields[f.focusIdx].input, cmd = f.fields[f.focusIdx].input.Update(msg)
-				return f, cmd
-			}
-			f.moveFocus(-1)
-			return f, nil
-
-		case "down", "tab":
-			f.moveFocus(1)
-			return f, nil
-
-		case "j":
-			// 'j' navigates unless active field is a text input (non-bool).
-			if len(f.fields) > 0 && f.fields[f.focusIdx].def.Type != "bool" {
-				var cmd tea.Cmd
-				f.fields[f.focusIdx].input, cmd = f.fields[f.focusIdx].input.Update(msg)
-				return f, cmd
-			}
-			f.moveFocus(1)
-			return f, nil
-
-		case "enter":
-			f.moveFocus(1)
-			return f, nil
-
-		case "h", "l", "left", "right", " ":
-			if len(f.fields) > 0 && f.fields[f.focusIdx].def.Type == "bool" {
-				f.fields[f.focusIdx].boolVal = !f.fields[f.focusIdx].boolVal
-				f.fields[f.focusIdx].boolTouched = true
-				return f, nil
-			}
-			// Delegate to text input for non-bool fields.
-			var cmd tea.Cmd
-			f.fields[f.focusIdx].input, cmd = f.fields[f.focusIdx].input.Update(msg)
+		if cmd, ok := tui.BindingMap(f.Bindings()).Dispatch(msg); ok {
 			return f, cmd
-
-		default:
-			if len(f.fields) > 0 && f.fields[f.focusIdx].def.Type != "bool" {
-				var cmd tea.Cmd
-				f.fields[f.focusIdx].input, cmd = f.fields[f.focusIdx].input.Update(msg)
-				return f, cmd
-			}
+		}
+		if ff := f.focused(); ff != nil && ff.def.Type != "bool" {
+			var cmd tea.Cmd
+			ff.input, cmd = ff.input.Update(msg)
+			return f, cmd
 		}
 	}
 
 	return f, nil
 }
 
-// updateFieldWidths recalculates textinput widths based on terminal width.
-func (f *FormScreen) updateFieldWidths() {
-	for i, ff := range f.fields {
-		if ff.def.Type == "bool" {
-			continue
-		}
-		w := f.width/2 - len(ff.def.Name) - 6
-		if w < 20 {
-			w = 20
-		}
-		f.fields[i].input.Width = w
-	}
-}
-
-// moveFocus moves the field focus by delta and updates input focus state.
-func (f *FormScreen) moveFocus(delta int) {
+// focusField moves focus without validating the field being left.
+func (f *FormScreen) focusField(i int) {
 	if len(f.fields) == 0 {
 		return
 	}
-
-	// Blur current field.
 	f.fields[f.focusIdx].input.Blur()
-
-	f.focusIdx += delta
-	if f.focusIdx < 0 {
-		f.focusIdx = len(f.fields) - 1
-	}
-	if f.focusIdx >= len(f.fields) {
-		f.focusIdx = 0
-	}
-
-	// Focus new field if it's a text input.
-	if f.fields[f.focusIdx].def.Type != "bool" {
-		f.fields[f.focusIdx].input.Focus()
+	f.focusIdx = i
+	if f.fields[i].def.Type != "bool" {
+		f.fields[i].input.Focus()
 	}
 }
 
-// submit validates the form and dispatches the create/update request.
-func (f *FormScreen) submit() tea.Cmd {
-	// Validate required fields.
-	for _, ff := range f.fields {
-		if !ff.def.Required {
-			continue
-		}
-		val := ff.input.Value()
-		if ff.def.Type == "bool" {
-			continue // bools always have a value
-		}
-		if strings.TrimSpace(val) == "" {
-			f.err = fmt.Sprintf("Required field %q cannot be empty", ff.def.Name)
-			return nil
-		}
+// moveFocus moves the field focus by delta (wrapping), revalidating the field left.
+func (f *FormScreen) moveFocus(delta int) {
+	n := len(f.fields)
+	if n == 0 {
+		return
 	}
-
-	// Validate password confirmation for user create.
-	if f.entry.Key == "users" && f.mode == "create" {
-		var pw, confirm string
-		for _, ff := range f.fields {
-			if ff.def.Name == "password" {
-				pw = ff.input.Value()
-			}
-			if ff.def.Name == "password_confirm" {
-				confirm = ff.input.Value()
-			}
-		}
-		if pw != confirm {
-			f.err = "Passwords do not match"
-			return nil
-		}
-	}
-
-	// Build body with only relevant fields.
-	body := make(map[string]any)
-	for _, ff := range f.fields {
-		// Skip the confirmation field — it's not an API field.
-		if ff.def.Name == "password_confirm" {
-			continue
-		}
-		switch ff.def.Type {
-		case "bool":
-			currentVal := strconv.FormatBool(ff.boolVal)
-			if f.mode == "edit" && currentVal == ff.original {
-				continue
-			}
-			if f.mode == "create" && !ff.boolTouched {
-				continue // don't send untouched optional bools on create
-			}
-			body[ff.def.Name] = ff.boolVal
-
-		case "int":
-			val := strings.TrimSpace(ff.input.Value())
-			if f.mode == "edit" {
-				if val == ff.original {
-					continue
-				}
-			}
-			if val == "" {
-				continue
-			}
-			n, err := strconv.Atoi(val)
-			if err != nil {
-				f.err = fmt.Sprintf("Field %q must be a number", ff.def.Name)
-				return nil
-			}
-			body[ff.def.Name] = n
-
-		default: // string, datetime, etc.
-			val := strings.TrimSpace(ff.input.Value())
-			if f.mode == "edit" {
-				if val == ff.original {
-					continue
-				}
-			}
-			if val == "" {
-				continue
-			}
-			body[ff.def.Name] = val
-		}
-	}
-
-	// In edit mode, skip the API call if nothing changed.
-	if f.mode == "edit" && len(body) == 0 {
-		return tea.Batch(
-			func() tea.Msg { return tui.FlashMsg{Text: "No changes to save"} },
-			func() tea.Msg { return tui.PopScreenMsg{} },
-		)
-	}
-
-	// Apply resource-specific body transformation (e.g. wrap in {"fields": ...}).
-	if f.entry.MutateBodyFunc != nil {
-		body = f.entry.MutateBodyFunc(body)
-	}
-
-	verb := "create"
-	if f.mode == "edit" {
-		verb = "update"
-	}
-	payload, err := json.Marshal(body)
-	if err != nil {
-		f.err = err.Error()
-		return nil
-	}
-	target := f.editID
-	if target == "" {
-		target = f.entry.Key
-	}
-	action := session.NewAction(f.entry.WritePath(verb), []string{target}, payload)
-	if !registryWriteAvailable(f.session, f.entry, verb) {
-		f.err = "Write blocked: no authorizable CLI path for " + verb
-		f.plan = nil
-		f.authorization = nil
-		return nil
-	}
-	if err := f.session.Check(action); err != nil {
-		f.err = "Write blocked: " + err.Error()
-		if f.session != nil {
-			f.err = "Profile " + f.session.Profile() + ": " + f.err
-		}
-		f.plan = nil
-		f.authorization = nil
-		return nil
-	}
-	if f.authorization == nil {
-		f.plan = &action
-		return nil
-	}
-	auth := f.authorization
-	f.authorization = nil
-	f.plan = nil
-	f.submitting = true
-	f.err = ""
-	f.generation = fetch.NextGeneration()
-	gen := f.generation
-
-	s := f.session
-	guard := func() error { return auth.Consume(s, action) }
-	var cmd tea.Cmd
-	switch {
-	case f.mode == "create" && f.entry.ClientType == tui.ClientV1:
-		cmd = f.fetcher.CreateV1(f.entry.Key, f.entry.ListEndpoint, body, gen, guard)
-	case f.mode == "create" && f.entry.ClientType == tui.ClientV2:
-		cmd = f.fetcher.CreateV2(f.entry.Key, f.entry.ListEndpoint, body, gen, guard)
-	case f.mode == "edit" && f.entry.ClientType == tui.ClientV1:
-		cmd = f.fetcher.UpdateV1(f.entry.Key, f.entry.ListEndpoint, f.editID, body, gen, guard)
-	case f.mode == "edit" && f.entry.ClientType == tui.ClientV2:
-		cmd = f.fetcher.UpdateV2(f.entry.Key, f.entry.ListEndpoint, f.editID, body, gen, guard)
-	default:
-		f.submitting = false
-		f.err = "unsupported client type"
-		return nil
-	}
-	return cmd
+	f.revalidate(f.focusIdx)
+	f.focusField(((f.focusIdx+delta)%n + n) % n)
 }
 
 func (f *FormScreen) View() string {
-	var sb strings.Builder
-
-	sb.WriteString(style.Subtitle.Render(f.Title()))
-	sb.WriteString("\n\n")
-
-	if f.plan != nil {
-		sb.WriteString(style.Help.Render("Plan: " + f.plan.Preview + "\ny: confirm  esc: cancel"))
-		sb.WriteString("\n")
-		return sb.String()
+	title := style.Subtitle.Render(f.cell(f.Title()))
+	if f.confirm != nil {
+		return title + "\n" + f.confirm.View()
 	}
-
 	if f.submitting {
-		sb.WriteString(f.spinner.View())
-		sb.WriteString(" Saving...")
-		sb.WriteString("\n")
-		return sb.String()
+		return title + "\n" + f.spinner.View() + " Saving..."
 	}
 
-	if f.err != "" {
-		sb.WriteString(style.Error.Render("Error: " + f.err))
-		sb.WriteString("\n\n")
-	}
-
-	for i, ff := range f.fields {
-		label := ff.def.Name
-		if ff.def.Required {
-			label += " *"
+	// Fixed chrome around the scrolling field list. It shrinks, never the
+	// focused field: summary list, then complex-field note, then server error.
+	var desc string
+	if ff := f.focused(); ff != nil {
+		d := safe(ff.def.Description)
+		if ff.def.Type == "int" {
+			d += " (whole number)"
 		}
-
-		focused := i == f.focusIdx
-
-		if ff.def.Type == "bool" {
-			indicator := "  "
-			if focused {
-				indicator = "> "
+		desc = style.Help.Render(f.cell("  " + d))
+	}
+	apiErr := f.wrapped("Error: "+safe(f.err), 3)
+	if f.err == "" {
+		apiErr = nil
+	}
+	note := f.complexNote()
+	listAll := true
+	for level := 0; ; level++ {
+		var tail []string
+		if note != "" && level < 2 {
+			tail = append(tail, style.Help.Render(f.cell(note)))
+		}
+		if desc != "" {
+			tail = append(tail, desc)
+		}
+		var errs []string
+		for _, l := range f.problemSummary(listAll) {
+			errs = append(errs, style.Error.Render(f.cell(l)))
+		}
+		errs = append(errs, apiErr...)
+		lines, focusLine := f.fieldLines()
+		budget := f.height - 1 - len(errs) - len(tail)
+		if f.height > 0 && budget < 4 && level < 3 {
+			listAll = level < 0
+			if level == 1 && len(apiErr) > 1 {
+				apiErr = apiErr[:1]
 			}
-			boolStr := "false"
-			if ff.boolVal {
-				boolStr = "true"
-			}
-			if focused {
-				sb.WriteString(indicator + style.FieldKey.Render(label) + "  " + style.FilterChip.Render("["+boolStr+"]"))
-			} else {
-				sb.WriteString(indicator + style.FieldKey.Render(label) + "  " + style.FieldValue.Render("["+boolStr+"]"))
-			}
+			continue
+		}
+		if f.height > 0 {
+			budget = max(1, budget)
 		} else {
-			indicator := "  "
-			if focused {
-				indicator = "> "
-			}
-			sb.WriteString(indicator + style.FieldKey.Render(label) + "  " + f.fields[i].input.View())
+			budget = 0
 		}
-		sb.WriteString("\n")
+		out := append([]string{title}, errs...)
+		out = append(out, windowLines(lines, focusLine, budget)...)
+		return strings.Join(append(out, tail...), "\n")
 	}
+}
 
-	sb.WriteString("\n")
-	verb := "create"
-	if f.mode == "edit" {
-		verb = "update"
+// wrapped word-wraps s to the form width in at most n lines, styled as an error.
+func (f *FormScreen) wrapped(s string, n int) []string {
+	w := f.width
+	if w <= 0 {
+		w = 80
 	}
-	save := ""
-	if registryWriteAvailable(f.session, f.entry, verb) {
-		save = "ctrl+s: save  "
+	parts := strings.Split(ansi.Wordwrap(s, w, ""), "\n")
+	if len(parts) > n {
+		parts = parts[:n]
+		parts[n-1] = ansi.Truncate(parts[n-1], max(1, w-1), "") + "..."
 	}
-	sb.WriteString(style.Help.Render(save + "esc: cancel  j/k: navigate  h/l/←/→/space: toggle bool"))
-	sb.WriteString("\n")
-
-	return sb.String()
+	for i := range parts {
+		parts[i] = style.Error.Render(ansi.Truncate(parts[i], w, ""))
+	}
+	return parts
 }
 
 // hasVerb checks whether a verb slice contains a specific verb.
