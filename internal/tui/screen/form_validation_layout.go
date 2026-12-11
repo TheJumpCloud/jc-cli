@@ -124,10 +124,11 @@ func (f *FormScreen) complexNote() string {
 	if len(f.complex) == 1 {
 		noun = "field"
 	}
-	note := fmt.Sprintf("%d %s not editable here (%s)", len(f.complex), noun, strings.Join(f.complex, ", "))
+	note := fmt.Sprintf("%d %s not editable here", len(f.complex), noun)
 	if p := f.entry.WritePath(f.verb()); len(p) > 0 {
-		note += ": use " + strings.Join(p, " ")
+		note += " (use " + strings.Join(p, " ") + ")"
 	}
+	note += ": " + safe(strings.Join(f.complex, ", "))
 	return note
 }
 

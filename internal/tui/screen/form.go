@@ -125,7 +125,7 @@ func NewFormScreen(entry tui.ResourceEntry, mode string, data json.RawMessage) *
 						ff.original = strconv.FormatBool(b)
 					}
 				default:
-					val := extractStringValue(raw)
+					val := safe(extractStringValue(raw)) // tenant text: no control or bidi characters
 					ff.input.SetValue(val)
 					ff.original = val
 				}
@@ -279,15 +279,15 @@ func (f *FormScreen) Bindings() []binding.Binding {
 	writeOK := func() bool { return registryWriteAvailable(f.session, f.entry, verb) }
 	last := func() bool { return len(f.fields) == 0 || f.focusIdx == len(f.fields)-1 }
 	hasFields := func() bool { return len(f.fields) > 1 }
-	enterDesc := "next field"
+	enterDesc := "next"
 	if last() {
 		enterDesc = "save"
 	}
 	return []binding.Binding{
 		adv(groupAct, 100, "ctrl+s", "save", []string{"ctrl+s"}, f.submit, writeOK),
 		hid(func() tea.Cmd { return writeBlockedFlash(f.session, "no authorizable CLI path for "+verb) }, func() bool { return !writeOK() }, "ctrl+s"),
-		adv(groupNav, 90, "tab", "next field", []string{"tab", "down"}, func() tea.Cmd { f.moveFocus(1); return nil }, hasFields),
-		adv(groupNav, 80, "shift+tab", "prev field", []string{"shift+tab", "up"}, func() tea.Cmd { f.moveFocus(-1); return nil }, hasFields),
+		adv(groupNav, 90, "tab", "next", []string{"tab", "down"}, func() tea.Cmd { f.moveFocus(1); return nil }, hasFields),
+		adv(groupNav, 80, "shift+tab", "prev", []string{"shift+tab", "up"}, func() tea.Cmd { f.moveFocus(-1); return nil }, hasFields),
 		adv(groupAct, 85, "space", "toggle", []string{" ", "left", "right"}, f.toggleBool, f.boolFocused),
 		adv(groupNav, 70, "enter", enterDesc, []string{"enter"}, f.enter, nil),
 		adv(groupNav, 50, "esc", "cancel", []string{"esc"}, f.leave, nil),

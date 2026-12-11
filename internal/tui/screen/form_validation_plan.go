@@ -36,8 +36,8 @@ func (f *FormScreen) build() (formWrite, error) {
 		switch ff.def.Type {
 		case "bool":
 			cur := strconv.FormatBool(ff.boolVal)
-			if f.mode == "edit" && cur == ff.original {
-				continue
+			if f.mode == "edit" && (cur == ff.original || (ff.original == "" && !ff.boolTouched)) {
+				continue // unchanged, or absent from the object and never toggled
 			}
 			if f.mode == "create" && !ff.boolTouched {
 				continue
