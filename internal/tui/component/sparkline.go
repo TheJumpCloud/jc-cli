@@ -34,7 +34,7 @@ func (s Sparkline) View() string {
 	titleStyle := lipgloss.NewStyle().
 		Bold(true).
 		Foreground(style.ColorSecondary)
-	sb.WriteString(titleStyle.Render(s.Title))
+	sb.WriteString(titleStyle.Render(SanitizeTerminalText(s.Title)))
 	sb.WriteString("\n")
 
 	// Find max for scaling.
@@ -47,6 +47,11 @@ func (s Sparkline) View() string {
 
 	// Build sparkline string — each data point rendered as a repeated block
 	// to match label width (label + 1 space).
+	labels := make([]string, len(s.Labels))
+	for i, l := range s.Labels {
+		labels[i] = SanitizeTerminalText(l)
+	}
+	s.Labels = labels
 	labelWidth := 3 // default: 2-char label + 1 space
 	if len(s.Labels) > 0 && len(s.Labels[0]) > 0 {
 		labelWidth = len(s.Labels[0]) + 1

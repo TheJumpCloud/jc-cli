@@ -2,7 +2,6 @@ package component
 
 import (
 	"strings"
-	"unicode"
 
 	"github.com/TheJumpCloud/jc-cli/internal/tui/style"
 	"github.com/charmbracelet/lipgloss"
@@ -19,14 +18,7 @@ type Header struct {
 }
 
 func singleLine(s string) string {
-	s = ansi.Strip(s)
-	s = strings.Map(func(r rune) rune {
-		if unicode.IsControl(r) {
-			return ' '
-		}
-		return r
-	}, s)
-	return strings.Join(strings.Fields(s), " ")
+	return strings.Join(strings.Fields(SanitizeTerminalText(s)), " ")
 }
 
 // View renders one bounded line. Identity takes priority over breadcrumbs.

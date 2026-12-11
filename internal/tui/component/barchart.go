@@ -34,6 +34,12 @@ func (b BarChart) View() string {
 		w = 30
 	}
 
+	items := make([]BarItem, len(b.Items))
+	for i, it := range b.Items {
+		it.Label = SanitizeTerminalText(it.Label) // labels can be device-reported
+		items[i] = it
+	}
+
 	var sb strings.Builder
 
 	// Title
@@ -48,13 +54,13 @@ func (b BarChart) View() string {
 	if b.Focused {
 		focusMarker = style.Glyphs().Focus + " "
 	}
-	sb.WriteString(titleStyle.Render(focusMarker + b.Title))
+	sb.WriteString(titleStyle.Render(focusMarker + SanitizeTerminalText(b.Title)))
 	sb.WriteString("\n")
 
 	// Find max value for scaling and max label width for alignment.
 	maxVal := 0
 	maxLabelWidth := 0
-	for _, item := range b.Items {
+	for _, item := range items {
 		if item.Value > maxVal {
 			maxVal = item.Value
 		}
@@ -70,7 +76,7 @@ func (b BarChart) View() string {
 		barWidth = 5
 	}
 
-	for _, item := range b.Items {
+	for _, item := range items {
 		color := item.Color
 		if color == nil {
 			color = style.ColorPrimary

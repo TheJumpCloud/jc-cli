@@ -3,7 +3,7 @@ package component
 import (
 	"encoding/json"
 	"fmt"
-	"hash/fnv"
+	"hash/maphash"
 	"math"
 	"strconv"
 	"time"
@@ -15,6 +15,11 @@ import (
 	"github.com/TheJumpCloud/jc-cli/internal/tui/style"
 	"github.com/charmbracelet/lipgloss"
 )
+
+// sampleRows is how many leading rows size the columns.
+const sampleRows = 100
+
+var hashSeed = maphash.MakeSeed()
 
 // Alignment controls cell alignment.
 type Alignment uint8
@@ -41,7 +46,7 @@ type Column struct {
 	Key, Title     string
 	MinWidth, Flex int
 	Align          Alignment
-	Renderer       func(json.RawMessage) string
+	Renderer       func(json.RawMessage) string // output is untrusted; the Table sanitizes it
 	Sort           SortType
 }
 
@@ -60,6 +65,16 @@ type Table struct {
 	Revision     uint64
 	cachedWidths []int
 	cacheKey     uint64
+	rowsID       []rowID
+	rowsRev      uint64
+	rowsSum      uint64
+}
+
+// rowID is one row's slice header (backing array and length), so a replaced
+// row is noticed without rehashing its bytes.
+type rowID struct {
+	ptr *byte
+	n   int
 }
 
 func (t *Table) columns() []Column {
@@ -158,27 +173,37 @@ func (t *Table) SortRows(key string, desc bool) {
 	if !found {
 		return
 	}
-	rows := append([]json.RawMessage(nil), t.Rows...)
-	sort.SliceStable(rows, func(i, j int) bool {
-		var a, b map[string]json.RawMessage
-		_ = json.Unmarshal(rows[i], &a)
-		_ = json.Unmarshal(rows[j], &b)
-		av, aok := sortValue(a[key], col.Sort)
-		bv, bok := sortValue(b[key], col.Sort)
-		if aok != bok {
-			return aok
+	// Decorate once: parsing JSON inside the comparator costs O(n log n) parses.
+	type keyed struct {
+		row json.RawMessage
+		val string
+		num float64
+		ok  bool
+	}
+	items := make([]keyed, len(t.Rows))
+	for i, r := range t.Rows {
+		var f map[string]json.RawMessage
+		_ = json.Unmarshal(r, &f)
+		v, ok := sortValue(f[key], col.Sort)
+		items[i] = keyed{row: r, val: v, ok: ok}
+		if ok && col.Sort == SortNumber {
+			items[i].num, _ = strconv.ParseFloat(v, 64)
 		}
-		if !aok {
+	}
+	sort.SliceStable(items, func(i, j int) bool {
+		a, b := items[i], items[j]
+		if a.ok != b.ok {
+			return a.ok
+		}
+		if !a.ok {
 			return false
 		}
-		cmp := strings.Compare(av, bv)
+		cmp := strings.Compare(a.val, b.val)
 		if col.Sort == SortNumber {
-			af, _ := strconv.ParseFloat(av, 64)
-			bf, _ := strconv.ParseFloat(bv, 64)
 			cmp = 0
-			if af < bf {
+			if a.num < b.num {
 				cmp = -1
-			} else if af > bf {
+			} else if a.num > b.num {
 				cmp = 1
 			}
 		}
@@ -187,6 +212,10 @@ func (t *Table) SortRows(key string, desc bool) {
 		}
 		return cmp < 0
 	})
+	rows := make([]json.RawMessage, len(items))
+	for i, it := range items {
+		rows[i] = it.row
+	}
 	t.Rows = rows
 	t.SortField = key
 	t.SortDesc = desc
@@ -259,11 +288,13 @@ func timeDuration(d time.Duration) string {
 	}
 }
 
+// cellValue returns terminal-safe text: row data and Renderer output are
+// untrusted, so controls are stripped before any width is measured.
 func cellValue(c Column, raw json.RawMessage) string {
 	if c.Renderer != nil {
-		return c.Renderer(raw)
+		return SanitizeTerminalText(c.Renderer(raw))
 	}
-	return jsonValueToString(raw)
+	return SanitizeTerminalText(jsonValueToString(raw))
 }
 func (t *Table) View() string {
 	cols := t.columns()
@@ -320,9 +351,9 @@ func (t *Table) View() string {
 			c := cols[i]
 			var s string
 			if header {
-				s = c.Title
+				s = SanitizeTerminalText(c.Title)
 				if s == "" {
-					s = c.Key
+					s = SanitizeTerminalText(c.Key)
 				}
 				suffix := ""
 				if c.Key == t.SortField {
@@ -415,29 +446,53 @@ func (t *Table) View() string {
 	return b.String()
 }
 
+func idOf(r json.RawMessage) rowID {
+	if len(r) == 0 {
+		return rowID{}
+	}
+	return rowID{&r[0], len(r)}
+}
+
 func (t *Table) computeColumnWidths() []int {
 	cols := t.columns()
 	if len(cols) == 0 {
 		return nil
 	}
-	h := fnv.New64a()
-	fmt.Fprintf(h, "%d/%d/%s/%t/", t.Width, t.Revision, style.Glyphs().Selected, style.Plain())
+	var h maphash.Hash
+	h.SetSeed(hashSeed)
+	fmt.Fprintf(&h, "%d/%d/%s/%t/", t.Width, t.Revision, style.Glyphs().Selected, style.Plain())
 	for _, c := range cols {
-		fmt.Fprintf(h, "%s/%s/%d/%d/%d/%d/%p/", c.Key, c.Title, c.MinWidth, c.Flex, c.Align, c.Sort, c.Renderer)
+		fmt.Fprintf(&h, "%s/%s/%d/%d/%d/%d/%p/", c.Key, c.Title, c.MinWidth, c.Flex, c.Align, c.Sort, c.Renderer)
 	}
-	for _, row := range t.Rows {
-		h.Write(row)
-		h.Write([]byte{0})
+	// Widths read only the first sampleRows rows. Their bytes are rehashed only
+	// when a row's slice header, the row count or Revision changed.
+	// shortcut: bytes mutated inside a row are invisible here; bump Revision.
+	sample := t.Rows[:min(len(t.Rows), sampleRows)]
+	same := t.rowsSum != 0 && t.rowsRev == t.Revision && len(t.rowsID) == len(sample)
+	for i := 0; same && i < len(sample); i++ {
+		same = t.rowsID[i] == idOf(sample[i])
 	}
+	if !same {
+		var rh maphash.Hash
+		rh.SetSeed(hashSeed)
+		t.rowsID = t.rowsID[:0]
+		for _, row := range sample {
+			rh.Write(row)
+			rh.WriteByte(0)
+			t.rowsID = append(t.rowsID, idOf(row))
+		}
+		t.rowsSum, t.rowsRev = rh.Sum64()|1, t.Revision
+	}
+	fmt.Fprintf(&h, "%d/", t.rowsSum)
 	key := h.Sum64()
 	if t.cachedWidths != nil && key == t.cacheKey {
 		return t.cachedWidths
 	}
 	widths := make([]int, len(cols))
 	for i, c := range cols {
-		title := c.Title
+		title := SanitizeTerminalText(c.Title)
 		if title == "" {
-			title = c.Key
+			title = SanitizeTerminalText(c.Key)
 		}
 		widths[i] = lipgloss.Width(title) + 2
 		if widths[i] < c.MinWidth {
@@ -447,11 +502,7 @@ func (t *Table) computeColumnWidths() []int {
 			widths[i] = 1
 		}
 	}
-	n := len(t.Rows)
-	if n > 100 {
-		n = 100
-	}
-	for _, row := range t.Rows[:n] {
+	for _, row := range t.Rows[:min(len(t.Rows), sampleRows)] {
 		var fields map[string]json.RawMessage
 		_ = json.Unmarshal(row, &fields)
 		for i, c := range cols {

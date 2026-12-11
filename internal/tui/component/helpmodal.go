@@ -55,7 +55,7 @@ func (h *HelpModal) lines() []string {
 			if help.Key == "" || help.Desc == "" {
 				continue
 			}
-			entries = append(entries, "  "+help.Key+"  "+help.Desc)
+			entries = append(entries, "  "+SanitizeTerminalText(help.Key)+"  "+SanitizeTerminalText(help.Desc))
 		}
 		if len(entries) == 0 {
 			continue
@@ -63,7 +63,7 @@ func (h *HelpModal) lines() []string {
 		if len(lines) > 0 {
 			lines = append(lines, "")
 		}
-		lines = append(lines, group.Title)
+		lines = append(lines, SanitizeTerminalText(group.Title))
 		lines = append(lines, entries...)
 	}
 	return lines
