@@ -33,11 +33,11 @@ func (s StatCard) View() string {
 		Bold(true).
 		Foreground(color)
 
-	label := s.Label
+	label := SanitizeTerminalText(s.Label)
 	if s.Selected {
 		label = style.Glyphs().Selected + " " + label
 	}
-	content := labelStyle.Render(label) + "\n" + valueStyle.Render(s.Value)
+	content := labelStyle.Render(label) + "\n" + valueStyle.Render(SanitizeTerminalText(s.Value))
 	if style.Plain() || style.Glyphs().Filled == "#" {
 		return lipgloss.NewStyle().Width(w).Render(content)
 	}

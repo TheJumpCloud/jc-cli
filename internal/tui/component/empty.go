@@ -1,7 +1,6 @@
 package component
 
 import (
-	"regexp"
 	"strings"
 
 	"github.com/TheJumpCloud/jc-cli/internal/tui/style"
@@ -22,14 +21,9 @@ type line struct {
 	drop bool // decoration that may be dropped when height is tight
 }
 
-var (
-	ansiRe    = regexp.MustCompile(`\x1b\[[0-9;?]*[ -/]*[@-~]`)
-	spaceRuns = regexp.MustCompile(`[\s\x00-\x1f\x7f]+`)
-)
-
 // clean strips escape sequences and collapses control characters/whitespace.
 func clean(s string) string {
-	return strings.TrimSpace(spaceRuns.ReplaceAllString(ansiRe.ReplaceAllString(s, ""), " "))
+	return strings.Join(strings.Fields(SanitizeTerminalText(s)), " ")
 }
 
 // actionLines lists enabled, keyed bindings. A binding without a key or
