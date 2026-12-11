@@ -375,12 +375,14 @@ func (f *FilterBar) ChipsView(width int) string {
 			reserve = len(fmt.Sprintf(" +%d", more))
 		}
 		if used+w+reserve > width {
-			if len(parts) == 0 {
-				c = truncateToWidth(c, width)
-				parts = append(parts, chipStyle.Render(c))
-				i++
+			rest := len(texts) - i
+			if len(parts) == 0 { // nothing placed yet: cut this chip to fit
+				parts = append(parts, chipStyle.Render(truncateToWidth(c, max(1, width-reserve))))
+				rest--
 			}
-			parts = append(parts, style.DimRow.Render(fmt.Sprintf("+%d", len(texts)-i)))
+			if rest > 0 {
+				parts = append(parts, style.DimRow.Render(fmt.Sprintf("+%d", rest)))
+			}
 			break
 		}
 		parts = append(parts, chipStyle.Render(c))

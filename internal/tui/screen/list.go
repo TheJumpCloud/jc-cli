@@ -400,8 +400,11 @@ func (l *ListScreen) stopLoading() tea.Cmd {
 	wasFirst := l.pg.first
 	l.cancelLoad()
 	l.loading = false
-	l.pg.cancelled = true
-	if wasFirst && l.provisional { // those rows answer another query
+	switch {
+	case !wasFirst:
+		l.pg.cancelled = true // the rows are kept; m resumes
+	case l.provisional || len(l.all) == 0:
+		// Nothing on screen answers this query.
 		l.all, l.provisional = nil, false
 		l.rebuild("", -1)
 		l.loadErr = context.Canceled
@@ -693,9 +696,9 @@ func (l *ListScreen) exportScope() (text string, partial bool) {
 	case l.pg.complete:
 		return fmt.Sprintf("%d of %d rows (all loaded)", shown, loaded), false
 	case l.pg.total != nil:
-		return fmt.Sprintf("%d loaded rows of %d (partial)", shown, *l.pg.total), true
+		return fmt.Sprintf("%d loaded rows of %d", shown, *l.pg.total), true
 	}
-	return fmt.Sprintf("%d loaded rows (partial)", shown), true
+	return fmt.Sprintf("%d loaded rows", shown), true
 }
 
 func (l *ListScreen) handleExportKey(msg tea.KeyMsg) tea.Cmd {
@@ -718,7 +721,8 @@ func (l *ListScreen) handleExportKey(msg tea.KeyMsg) tea.Cmd {
 	}
 	f := tui.FlashMsg{Text: flash, Severity: component.Success}
 	if partial {
-		f.Text += " — " + scope
+		// Prefix, not suffix: a long file path would push the caveat off screen.
+		f.Text = "Partial export (" + scope + "): " + f.Text
 		f.Severity = component.Warn
 	}
 	return func() tea.Msg { return f }
@@ -997,7 +1001,7 @@ func (l *ListScreen) View() string {
 		scope, partial := l.exportScope()
 		head := style.Help.Render(fit("Export: "+scope, l.width))
 		if partial {
-			head = style.Error.Render(fit("Export: "+scope+" — not every row is loaded", l.width))
+			head = style.Error.Render(fit("Export: "+scope+" (partial) — not every row is loaded", l.width))
 		}
 		out = append(out, head, style.Help.Render(fit("[j]son clipboard  [c]sv file  [J]son file  [esc] cancel", l.width)))
 	}
