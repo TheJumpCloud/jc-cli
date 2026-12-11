@@ -129,11 +129,13 @@ func TestT46PinsReopenTheRightDestination(t *testing.T) {
 		config.ResourcePin("users"),
 		config.ObjectPin(t46ScopeA, "users", t36UserID, "user01"),
 		config.QueryPin(t46ScopeA, "users", "Engineers", "", []config.PinFilter{{Field: "department", Op: "eq", Value: "Engineering"}}, "-username"),
-		config.ResourcePin("devices"))
+		config.ResourcePin("devices"),
+		// A value holding = < > ! must reach the filter exactly as stored.
+		config.QueryPin(t46ScopeA, "users", "Odd", "", []config.PinFilter{{Field: "department", Op: "eq", Value: "a=b<c>!d"}}, ""))
 	t46Restart(t)
 	h = NewHomeScreen(tui.BuildRegistry())
 	h.SetSession(t46Session(t46ScopeA))
-	if len(h.pins) != 4 || h.pins[1].Kind != config.PinObject || h.pins[2].Kind != config.PinQuery {
+	if len(h.pins) != 5 || h.pins[1].Kind != config.PinObject || h.pins[2].Kind != config.PinQuery {
 		t.Fatalf("pins = %v, want resource, object, query, resource in that order", t46PinIDs(h.pins))
 	}
 
@@ -150,6 +152,12 @@ func TestT46PinsReopenTheRightDestination(t *testing.T) {
 	if !ok || q.entry.Key != "users" || len(q.filterBar.Filters()) != 1 || q.filterBar.Filters()[0].Field != "department" ||
 		q.filterBar.Filters()[0].Operator != "eq" || q.filterBar.Filters()[0].Value != "Engineering" || q.table.SortField != "username" || !q.table.SortDesc {
 		t.Fatalf("query pin opens %T with %v sort %q", open(h, 2), q.filterBar.Filters(), q.table.SortField)
+	}
+
+	odd, ok := open(h, 4).(*ListScreen)
+	if !ok || odd.destErr != "" || len(odd.filterBar.Filters()) != 1 || odd.filterBar.Filters()[0].Value != "a=b<c>!d" ||
+		odd.filterBar.Filters()[0].Operator != "eq" || odd.filterBar.Filters()[0].Field != "department" {
+		t.Fatalf("pin with = < > ! opens %T err=%q filters=%v", open(h, 4), odd.destErr, odd.filterBar.Filters())
 	}
 
 	// Through the keyboard: the object pin reads its object, the query pin's

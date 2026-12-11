@@ -177,11 +177,15 @@ func (r *DestinationResolver) Screen(d Destination) (tui.Screen, error) {
 		return nil, fmt.Errorf("%s has no list to open an object or query in", safe(e.DisplayName))
 	}
 	if d.ID != "" {
-		return NewDetailScreen(e, d.ID, safe(d.Label)), nil
+		next := NewDetailScreen(e, d.ID, safe(d.Label))
+		next.SetDirect() // no list beneath it: the trail names the type
+		return next, nil
 	}
-	l := NewListScreen(e)
-	if err := applyListQuery(l, d); err != nil {
-		return nil, err
+	// The list's own destination constructor takes the query as data, so a value
+	// holding = < > ! reaches the filter exactly as stored.
+	l := NewListScreenForDestination(e, DestinationFromPin(d.queryPin(config.PinScope{Profile: "-", Region: "-"}, "query")))
+	if l.destErr != "" {
+		return nil, errors.New("the saved query cannot be applied to this list: " + l.destErr)
 	}
 	return l, nil
 }
@@ -225,39 +229,4 @@ func browsable(e tui.ResourceEntry) bool {
 	}
 	_, bespoke := bespokeScreens[e.Key]
 	return !bespoke
-}
-
-// applyListQuery presets a list's query before it mounts, so its first fetch
-// already carries it. It goes through the list's own filter bar (the same
-// parser a typed filter uses) and sort fields.
-// shortcut: this depends on the filter bar's text syntax, so a value holding
-// "=", "<" or ">" cannot round-trip and is refused. Replace with a list
-// constructor that takes a query (T-4.2) when it lands.
-func applyListQuery(l *ListScreen, d Destination) error {
-	fb := &l.filterBar
-	typed := func(text string) {
-		fb.Focus()
-		*fb, _ = fb.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune(text)})
-		*fb, _ = fb.Update(tea.KeyMsg{Type: tea.KeyEnter})
-		fb.Blur()
-	}
-	for _, f := range d.Filters {
-		typed(f.Field + ":" + f.Op + ":" + f.Value)
-	}
-	if d.Query != "" {
-		typed("~" + d.Query)
-	}
-	got := fb.Filters()
-	if len(got) != len(d.Filters) || fb.SearchTerm() != d.Query {
-		return errors.New("the saved query cannot be applied to this list")
-	}
-	for i, f := range d.Filters {
-		if got[i].Field != f.Field || got[i].Operator != f.Op || got[i].Value != f.Value {
-			return errors.New("the saved query cannot be applied to this list")
-		}
-	}
-	if d.Sort != "" {
-		l.table.SortField, l.table.SortDesc = strings.TrimPrefix(d.Sort, "-"), strings.HasPrefix(d.Sort, "-")
-	}
-	return nil
 }

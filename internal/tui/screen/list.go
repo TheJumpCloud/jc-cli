@@ -609,9 +609,9 @@ func (l *ListScreen) openDetail() tea.Cmd {
 			return nil
 		}
 		return func() tea.Msg {
-			return tui.PushScreenMsg{
-				Screen: NewDetailScreen(targetEntry, pivotID, ""),
-			}
+			next := NewDetailScreen(targetEntry, pivotID, "")
+			next.SetDirect() // the pivot lands on another type: the trail must say which
+			return tui.PushScreenMsg{Screen: next}
 		}
 	}
 
