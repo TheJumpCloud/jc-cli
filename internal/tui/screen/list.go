@@ -142,9 +142,6 @@ func (l *ListScreen) Init() tea.Cmd {
 	return tea.Batch(l.spinner.Tick, l.startFirst(false))
 }
 
-// fetchData requests the first page of the committed query.
-func (l *ListScreen) fetchData() tea.Cmd { return l.startFirst(false) }
-
 // tick starts the spinner when no tick is running.
 func (l *ListScreen) tick() tea.Cmd {
 	if l.ticking {
