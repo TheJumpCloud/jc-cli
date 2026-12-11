@@ -7,7 +7,8 @@ import (
 	"sort"
 	"strings"
 	"sync"
-	"unicode"
+
+	"github.com/TheJumpCloud/jc-cli/internal/tui/safetext"
 )
 
 // Plan holds a snapshot of a reviewed action. Invalidate it when its screen,
@@ -20,6 +21,7 @@ type Plan struct {
 	before    []byte
 	sensitive []string
 	name      string
+	also      []string
 }
 
 // NewPlan snapshots an action and its prior JSON state. name is the exact
@@ -31,6 +33,15 @@ func NewPlan(s *Session, a Action, before []byte, name string, sensitive ...stri
 	a.Plan = append([]byte(nil), a.Plan...)
 	sensitive = append(append([]string(nil), a.sensitive...), sensitive...)
 	return &Plan{session: s, action: a, valid: true, before: append([]byte(nil), before...), sensitive: sensitive, name: name}
+}
+
+// AlsoShow adds display-only lines to Details.Targets (the second object of an
+// action, such as the device a command runs on). They are not part of the
+// authorized action, its hash or its confirmation phrase.
+func (p *Plan) AlsoShow(labels ...string) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.also = append(p.also, labels...)
 }
 
 // Invalidate permanently closes the plan, including any pending confirmation.
@@ -65,6 +76,7 @@ func (p *Plan) Details() Details {
 	}
 	preview := NewAction(a.Argv, a.Targets, a.Plan, p.sensitive...)
 	d.Command = strings.SplitN(strings.TrimPrefix(preview.Preview, "Command: "), "\n", 2)[0]
+	d.Targets = append(d.Targets, p.also...)
 	d.Diff = planDiff(p.before, a.Plan, p.sensitive)
 	path := strings.Join(a.Argv, " ")
 	n := len(a.Targets)
@@ -88,18 +100,12 @@ func (p *Plan) Details() Details {
 	return d
 }
 
-// cleanPhrase is the text the operator types: name with control characters and
-// repeated whitespace collapsed, so what is shown is exactly what can be typed.
-// An empty result falls back to the ID, never to "no phrase".
+// cleanPhrase is the text the operator types: the name sanitized exactly as the
+// confirm view sanitizes it (safetext) with whitespace collapsed, so what is
+// shown is exactly what can be typed. An empty result falls back to the ID,
+// never to "no phrase".
 func cleanPhrase(name, id string) string {
-	clean := func(s string) string {
-		return strings.Join(strings.Fields(strings.Map(func(r rune) rune {
-			if unicode.IsControl(r) {
-				return ' '
-			}
-			return r
-		}, s)), " ")
-	}
+	clean := func(s string) string { return strings.Join(strings.Fields(safetext.Text(s)), " ") }
 	if p := clean(name); p != "" {
 		return p
 	}

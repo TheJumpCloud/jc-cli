@@ -141,11 +141,15 @@ func redact(value any, path, sensitive []string) any {
 	case []any:
 		out := make([]any, len(v))
 		for i, item := range v {
+			// A scalar loses its key context only when the array itself is unnamed
+			// (the plan root); under a named key it is hidden only if its path is
+			// declared sensitive. Secret-named keys are redacted before we get here.
+			child := append(append([]string(nil), path...), strconv.Itoa(i))
 			switch item.(type) {
 			case map[string]any, []any:
-				out[i] = redact(item, append(append([]string(nil), path...), strconv.Itoa(i)), sensitive)
+				out[i] = redact(item, child, sensitive)
 			default:
-				out[i] = "[hidden]"
+				out[i] = redactScalarItem(v, i, path, child, sensitive)
 			}
 		}
 		return out
@@ -163,6 +167,27 @@ func redact(value any, path, sensitive []string) any {
 		return sanitizeURL(v)
 	}
 	return value
+}
+
+// redactScalarItem redacts v[i], a scalar array element. Elements of an unnamed
+// array are hidden. In a named one, an element that follows a secret-named
+// element (an argv-style ["--password", "x"] pair) or is a secret-named k=v
+// is hidden; anything else is redacted like any other value.
+func redactScalarItem(v []any, i int, path, child, sensitive []string) any {
+	if len(path) == 0 {
+		return "[hidden]"
+	}
+	if i > 0 {
+		if prev, ok := v[i-1].(string); ok && secretKey(strings.TrimLeft(prev, "-")) {
+			return "[hidden]"
+		}
+	}
+	if s, ok := v[i].(string); ok {
+		if k, _, has := strings.Cut(s, "="); has && secretKey(strings.TrimLeft(k, "-")) {
+			return k + "=[redacted]"
+		}
+	}
+	return redact(v[i], child, sensitive)
 }
 
 func secretKey(key string) bool {
@@ -225,7 +250,9 @@ func SanitizeArgv(argv []string) []string {
 				out[i] = arg
 				hideNext = true
 			} else {
-				out[i] = "[redacted]"
+				// A bare word that merely names a secret ("reset-password") is a
+				// command word, not a value; values arrive via =, or after a flag.
+				out[i] = sanitizeURL(arg)
 			}
 		} else if hasValue {
 			out[i] = key + "=" + sanitizeURL(strings.TrimPrefix(arg, key+"="))

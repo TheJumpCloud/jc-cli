@@ -311,7 +311,7 @@ func TestTUIDetailRemoveLinkIsOneUnbindNeverADelete(t *testing.T) {
 	a.key("l") // Applications: a graph association
 	a.waitFor("D:remove link")
 	a.key("D")
-	a.waitFor("Type unbind alice then enter")
+	a.waitFor("Type unbind alice from Slack then enter")
 	if v := a.view(); strings.Contains(v, `Delete "alice"`) {
 		t.Fatalf("D opened the object delete:\n%s", v)
 	}
@@ -321,7 +321,7 @@ func TestTUIDetailRemoveLinkIsOneUnbindNeverADelete(t *testing.T) {
 		t.Fatalf("wrote without the typed phrase: %+v", w)
 	}
 	a.key("backspace", "backspace")
-	a.typeText("unbind alice")
+	a.typeText("unbind alice from Slack")
 	a.key("enter")
 	a.waitFor("y:confirm")
 	a.key("y")

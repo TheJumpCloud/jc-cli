@@ -5,11 +5,11 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 
 	"github.com/spf13/cobra"
 
 	"github.com/TheJumpCloud/jc-cli/internal/api"
-	"github.com/TheJumpCloud/jc-cli/internal/command"
 	"github.com/TheJumpCloud/jc-cli/internal/config"
 	"github.com/TheJumpCloud/jc-cli/internal/graph"
 	"github.com/TheJumpCloud/jc-cli/internal/tui/actions"
@@ -239,6 +239,17 @@ func tuiActionOps() []actions.Op {
 	return ops
 }
 
+func graphResourceOf(kind string) string {
+	return map[string]string{"user": "users", "device": "devices", "user_group": "user-groups", "device_group": "device-groups", "application": "apps"}[kind]
+}
+
+func firstNonEmpty(a, b string) string {
+	if a != "" {
+		return a
+	}
+	return b
+}
+
 func graphSourceOf(resource string) string {
 	return map[string]string{"users": "user", "devices": "device", "user-groups": "user_group", "device-groups": "device_group", "apps": "application"}[resource]
 }
@@ -253,24 +264,39 @@ func buildCommandRun(ctx context.Context, rd actions.Reader, p actions.Params) (
 		return b, err
 	}
 	var systems, groups []string
+	// The plan shows the target explicitly: the real body carries it in an array,
+	// which the display redaction would otherwise hide.
 	switch p.Target.Kind {
 	case "device":
-		if _, _, err := tuiSubjects["devices"].read(ctx, rd, p.Target.ID); err != nil {
+		_, dev, err := tuiSubjects["devices"].read(ctx, rd, p.Target.ID)
+		if err != nil {
 			return b, err
 		}
 		systems = []string{p.Target.ID}
+		b.After = map[string]any{"device": p.Target.ID, "deviceName": dev}
+		b.Also = []string{labelled("device", p.Target.ID, dev)}
 	case "device_group":
-		if _, _, err := tuiSubjects["device-groups"].read(ctx, rd, p.Target.ID); err != nil {
+		_, grp, err := tuiSubjects["device-groups"].read(ctx, rd, p.Target.ID)
+		if err != nil {
 			return b, err
 		}
 		groups = []string{p.Target.ID}
+		b.After = map[string]any{"deviceGroup": p.Target.ID, "deviceGroupName": grp}
+		b.Also = []string{labelled("device group", p.Target.ID, grp)}
 	default:
 		return b, fmt.Errorf("commands run needs a device or device_group target, not %q", p.Target.Kind)
 	}
 	b.Name = name
-	b.After = command.RunBody(p.IDs[0], systems, groups)
 	b.Steps = []actions.Step{{ID: p.IDs[0], Req: commandRunRequest(p.IDs[0], systems, groups)}}
 	return b, nil
+}
+
+// labelled renders "noun ID (name)" for the plan's target line.
+func labelled(noun, id, name string) string {
+	if name == "" {
+		return noun + " " + id
+	}
+	return noun + " " + id + " (" + name + ")"
 }
 
 func buildGraph(ctx context.Context, rd actions.Reader, p actions.Params, op string) (actions.Built, error) {
@@ -287,13 +313,21 @@ func buildGraph(ctx context.Context, rd actions.Reader, p actions.Params, op str
 		return b, err
 	}
 	b.Name = name
-	if op == "remove" {
-		b.Name = "unbind"
-		if name != "" {
-			b.Name = "unbind " + name
-		}
+	after := map[string]any{"op": op, "from": source, "type": graph.APITarget(p.Target.Kind), "id": p.Target.ID}
+	// The link's other end is shown by name; a read failure falls back to the ID.
+	toName := ""
+	if res := graphResourceOf(p.Target.Kind); res != "" {
+		_, toName, _ = tuiSubjects[res].read(ctx, rd, p.Target.ID)
 	}
-	b.After = map[string]any{"op": op, "from": source, "type": graph.APITarget(p.Target.Kind), "id": p.Target.ID}
+	if toName != "" {
+		after["toName"] = toName
+	}
+	b.After = after
+	b.Also = []string{labelled(strings.ReplaceAll(p.Target.Kind, "_", " "), p.Target.ID, toName)}
+	if op == "remove" {
+		// The typed phrase names both ends of the link being removed.
+		b.Name = "unbind " + firstNonEmpty(name, p.IDs[0]) + " from " + firstNonEmpty(toName, p.Target.ID)
+	}
 	b.Steps = []actions.Step{{ID: p.IDs[0], Req: graphManageRequest(source, p.IDs[0], op, p.Target.Kind, p.Target.ID)}}
 	return b, nil
 }
