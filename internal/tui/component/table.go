@@ -65,6 +65,16 @@ type Table struct {
 	Revision     uint64
 	cachedWidths []int
 	cacheKey     uint64
+	rowsID       []rowID
+	rowsRev      uint64
+	rowsSum      uint64
+}
+
+// rowID is one row's slice header (backing array and length), so a replaced
+// row is noticed without rehashing its bytes.
+type rowID struct {
+	ptr *byte
+	n   int
 }
 
 func (t *Table) columns() []Column {
@@ -436,6 +446,13 @@ func (t *Table) View() string {
 	return b.String()
 }
 
+func idOf(r json.RawMessage) rowID {
+	if len(r) == 0 {
+		return rowID{}
+	}
+	return rowID{&r[0], len(r)}
+}
+
 func (t *Table) computeColumnWidths() []int {
 	cols := t.columns()
 	if len(cols) == 0 {
@@ -447,11 +464,26 @@ func (t *Table) computeColumnWidths() []int {
 	for _, c := range cols {
 		fmt.Fprintf(&h, "%s/%s/%d/%d/%d/%d/%p/", c.Key, c.Title, c.MinWidth, c.Flex, c.Align, c.Sort, c.Renderer)
 	}
-	// Widths read only the first sampleRows rows, so only those are hashed.
-	for _, row := range t.Rows[:min(len(t.Rows), sampleRows)] {
-		h.Write(row)
-		h.WriteByte(0)
+	// Widths read only the first sampleRows rows. Their bytes are rehashed only
+	// when a row's slice header, the row count or Revision changed.
+	// shortcut: bytes mutated inside a row are invisible here; bump Revision.
+	sample := t.Rows[:min(len(t.Rows), sampleRows)]
+	same := t.rowsSum != 0 && t.rowsRev == t.Revision && len(t.rowsID) == len(sample)
+	for i := 0; same && i < len(sample); i++ {
+		same = t.rowsID[i] == idOf(sample[i])
 	}
+	if !same {
+		var rh maphash.Hash
+		rh.SetSeed(hashSeed)
+		t.rowsID = t.rowsID[:0]
+		for _, row := range sample {
+			rh.Write(row)
+			rh.WriteByte(0)
+			t.rowsID = append(t.rowsID, idOf(row))
+		}
+		t.rowsSum, t.rowsRev = rh.Sum64()|1, t.Revision
+	}
+	fmt.Fprintf(&h, "%d/", t.rowsSum)
 	key := h.Sum64()
 	if t.cachedWidths != nil && key == t.cacheKey {
 		return t.cachedWidths
