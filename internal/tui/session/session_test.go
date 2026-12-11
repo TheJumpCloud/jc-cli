@@ -139,3 +139,35 @@ func TestSessionPolicyAndAuthorization(t *testing.T) {
 		t.Fatal("changed plan allowed")
 	}
 }
+
+func TestSanitizeArgvKeepsCommandWords(t *testing.T) {
+	got := strings.Join(SanitizeArgv([]string{"jc", "users", "reset-password", "--password", "S3CR3T", "--password=S3CR3T", "--token", "S3CR3T"}), " ")
+	if !strings.Contains(got, "reset-password") || strings.Contains(got, "S3CR3T") {
+		t.Fatal(got)
+	}
+	a := NewAction([]string{"jc", "users", "reset-password"}, []string{"u1"}, []byte(`{"action":"expire password"}`))
+	if !strings.Contains(a.Preview, "Command: jc users reset-password\n") {
+		t.Fatal(a.Preview)
+	}
+}
+
+func TestRedactKeepsNonSecretArraysButHidesSecretOnes(t *testing.T) {
+	const id1, id2 = "aaa111aaa111aaa111aaa111", "bbb222bbb222bbb222bbb222"
+	a := NewAction([]string{"jc", "x"}, nil, []byte(`{"systems":["`+id1+`","`+id2+`"],"nested":{"ids":["`+id1+`"]}}`))
+	if !strings.Contains(a.Preview, id1) || !strings.Contains(a.Preview, id2) {
+		t.Fatalf("non-secret IDs were hidden: %s", a.Preview)
+	}
+	for _, body := range []string{
+		`{"tokens":["S3CR3T"]}`,
+		`{"args":["--password","S3CR3T"]}`,
+		`{"args":["--password=S3CR3T"]}`,
+		`{"secrets":{"list":["S3CR3T"]}}`,
+		`["S3CR3T"]`,
+		`{"items":["S3CR3T"]}`, // declared sensitive below
+	} {
+		a := NewAction([]string{"jc", "x"}, nil, []byte(body), "items.*")
+		if strings.Contains(a.Preview, "S3CR3T") {
+			t.Errorf("%s leaked: %s", body, a.Preview)
+		}
+	}
+}

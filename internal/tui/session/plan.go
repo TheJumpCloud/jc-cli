@@ -21,6 +21,7 @@ type Plan struct {
 	before    []byte
 	sensitive []string
 	name      string
+	also      []string
 }
 
 // NewPlan snapshots an action and its prior JSON state. name is the exact
@@ -32,6 +33,15 @@ func NewPlan(s *Session, a Action, before []byte, name string, sensitive ...stri
 	a.Plan = append([]byte(nil), a.Plan...)
 	sensitive = append(append([]string(nil), a.sensitive...), sensitive...)
 	return &Plan{session: s, action: a, valid: true, before: append([]byte(nil), before...), sensitive: sensitive, name: name}
+}
+
+// AlsoShow adds display-only lines to Details.Targets (the second object of an
+// action, such as the device a command runs on). They are not part of the
+// authorized action, its hash or its confirmation phrase.
+func (p *Plan) AlsoShow(labels ...string) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.also = append(p.also, labels...)
 }
 
 // Invalidate permanently closes the plan, including any pending confirmation.
@@ -66,6 +76,7 @@ func (p *Plan) Details() Details {
 	}
 	preview := NewAction(a.Argv, a.Targets, a.Plan, p.sensitive...)
 	d.Command = strings.SplitN(strings.TrimPrefix(preview.Preview, "Command: "), "\n", 2)[0]
+	d.Targets = append(d.Targets, p.also...)
 	d.Diff = planDiff(p.before, a.Plan, p.sensitive)
 	path := strings.Join(a.Argv, " ")
 	n := len(a.Targets)

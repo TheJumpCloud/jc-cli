@@ -29,6 +29,9 @@ type Built struct {
 	Name          string // exact target name for the typed phrase; empty falls back to the ID
 	Before, After any    // JSON-serializable display state; After is the plan payload
 	Steps         []Step
+	// Also lists extra targets (for example the device a command runs on) shown
+	// beside the action's own targets. Display only: never authorized or sent.
+	Also []string
 	// Verify reads back the postcondition after every step succeeded; an error
 	// means the API said OK but the change did not land (v1 writes can do that).
 	Verify func(ctx context.Context, rd Reader) error
@@ -175,6 +178,7 @@ func (r *Registry) preview(ctx context.Context, op Op, p Params) (*session.Plan,
 	// so only the holder of the confirmed action can present it to Run.
 	act.Preview += "\nToken: " + nonce
 	plan := session.NewPlan(r.sess, act, before, b.Name, op.Sensitive...)
+	plan.AlsoShow(b.Also...)
 	e := &entry{op: op, built: b, act: act, plan: plan, nonce: nonce}
 	r.mu.Lock()
 	defer r.mu.Unlock()
