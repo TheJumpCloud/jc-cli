@@ -336,6 +336,7 @@ func (l *ListScreen) Bindings() []binding.Binding {
 		newDesc = "new workflow"
 	}
 	createKnown := l.entry.Key == "workflow-templates" || hasVerb(l.entry.Schema.Verbs, "create")
+	createKnown = createKnown && l.onSelect == nil
 	createOK := createKnown && writable(l.session) &&
 		(l.entry.Key == "workflow-templates" || registryWriteAvailable(l.session, l.entry, "create"))
 	openDesc := "open"
@@ -380,6 +381,14 @@ func (l *ListScreen) openDetail() tea.Cmd {
 		return nil
 	}
 
+	if l.onSelect != nil {
+		id := component.ExtractID(row, l.entry.Schema.IDField)
+		if id == "" {
+			return nil
+		}
+		return l.onSelect(id, component.ExtractName(row, l.entry.Schema.NameField))
+	}
+
 	// Pivot navigation: redirect Enter to a different resource's detail screen.
 	if l.entry.PivotField != "" && l.entry.PivotTargetKey != "" {
 		pivotID := component.ExtractID(row, l.entry.PivotField)
@@ -403,13 +412,6 @@ func (l *ListScreen) openDetail() tea.Cmd {
 	}
 
 	name := component.ExtractName(row, l.entry.Schema.NameField)
-
-	// When a caller has taken this list over as a picker, selecting a row
-	// answers them instead of drilling into a detail view. This is what lets
-	// any existing list stand in as a chooser without a parallel screen.
-	if l.onSelect != nil {
-		return l.onSelect(id, name)
-	}
 
 	return func() tea.Msg {
 		return tui.PushScreenMsg{
@@ -519,19 +521,19 @@ func (l *ListScreen) handleExportKey(msg tea.KeyMsg) tea.Cmd {
 	case "j":
 		flash, err := exportListToClipboard(l.table.Rows, l.table.Columns)
 		if err != nil {
-			return func() tea.Msg { return tui.FlashMsg{Text: "Export error: " + err.Error()} }
+			return func() tea.Msg { return tui.FlashMsg{Text: "Export error: " + safe(err.Error())} }
 		}
 		return func() tea.Msg { return tui.FlashMsg{Text: flash} }
 	case "c":
 		flash, err := exportListToFile(l.table.Rows, l.table.Columns, output.FormatCSV, l.entry.Key, "csv")
 		if err != nil {
-			return func() tea.Msg { return tui.FlashMsg{Text: "Export error: " + err.Error()} }
+			return func() tea.Msg { return tui.FlashMsg{Text: "Export error: " + safe(err.Error())} }
 		}
 		return func() tea.Msg { return tui.FlashMsg{Text: flash} }
 	case "J":
 		flash, err := exportListToFile(l.table.Rows, l.table.Columns, output.FormatJSON, l.entry.Key, "json")
 		if err != nil {
-			return func() tea.Msg { return tui.FlashMsg{Text: "Export error: " + err.Error()} }
+			return func() tea.Msg { return tui.FlashMsg{Text: "Export error: " + safe(err.Error())} }
 		}
 		return func() tea.Msg { return tui.FlashMsg{Text: flash} }
 	}
@@ -577,7 +579,7 @@ func (l *ListScreen) View() string {
 	}
 
 	if l.err != "" {
-		sb.WriteString(style.Error.Render("Error: " + l.err))
+		sb.WriteString(style.Error.Render("Error: " + safe(l.err)))
 		sb.WriteString("\n")
 		return sb.String()
 	}
