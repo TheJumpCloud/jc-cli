@@ -73,7 +73,10 @@ func (c *Confirm) Update(msg tea.KeyMsg) {
 				c.input = string(r[:len(r)-1])
 			}
 		default:
-			if msg.Type == tea.KeyRunes {
+			// Terminals send space as KeySpace, not KeyRunes.
+			if msg.Type == tea.KeySpace {
+				c.input += " "
+			} else if msg.Type == tea.KeyRunes {
 				for _, r := range msg.Runes {
 					if !unicode.IsControl(r) && len(c.input) < 4096 {
 						c.input += string(r)

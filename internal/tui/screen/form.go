@@ -183,6 +183,20 @@ func (f *FormScreen) TextInputActive() bool {
 	return !f.submitting
 }
 
+// Dirty reports an edited field, so a clean form can be left with ctrl+o or H.
+func (f *FormScreen) Dirty() bool {
+	for _, ff := range f.fields {
+		if ff.def.Type == "bool" {
+			if ff.boolVal != (ff.original == "true") {
+				return true
+			}
+		} else if ff.input.Value() != ff.original {
+			return true
+		}
+	}
+	return false
+}
+
 // Confirming reports the plan prompt, which owns the next key.
 func (f *FormScreen) Confirming() bool { return f.plan != nil }
 

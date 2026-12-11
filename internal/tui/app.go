@@ -157,9 +157,11 @@ func (a *App) update(msg tea.Msg, origin FrameScope) tea.Cmd {
 		}
 		return nil
 	}
+	intent := false
 	if m, ok := msg.(routedMsg); ok {
 		origin = m.scope
 		msg = m.msg
+		intent = m.intent
 		if a.index(origin) < 0 {
 			return nil
 		}
@@ -169,6 +171,10 @@ func (a *App) update(msg tea.Msg, origin FrameScope) tea.Cmd {
 				return nil
 			}
 		}
+	}
+	// A key-driven pop obeys the same guard as q, ctrl+o and H.
+	if _, ok := msg.(PopScreenMsg); ok && intent && a.nav.Depth() > 0 && a.writing(a.nav.frames[a.nav.Depth()-1:]) {
+		return a.refuseLeave(false)
 	}
 	if origin.id != 0 {
 		switch msg.(type) {
