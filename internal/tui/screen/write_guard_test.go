@@ -531,6 +531,10 @@ type guardSink struct {
 }
 
 func guardSinks() []guardSink {
+	return append(guardBaseSinks(), guardActionSinks()...)
+}
+
+func guardBaseSinks() []guardSink {
 	return []guardSink{
 		{"form create v1", func(t *testing.T) *guardRig { return guardFormRig(t, tui.ClientV1, "create") }},
 		{"form create v2", func(t *testing.T) *guardRig { return guardFormRig(t, tui.ClientV2, "create") }},

@@ -20,14 +20,17 @@ type DetailObject struct {
 // apply to the object it shows and appends them to its own, after its built-in
 // keys: a provider cannot shadow D, e, y and the rest. Every returned binding
 // must follow the screen contract (plan, then confirm, then Authorize/Consume);
-// the screen does not wrap or authorize them.
+// the screen does not wrap or authorize them. ActionsProvider's binding only
+// asks the screen to open its chooser: the screen owns the plan, the typed
+// confirmation, the write and the result.
 type DetailActionProvider interface {
 	DetailBindings(obj DetailObject) []binding.Binding
 }
 
 // DetailActions resolves the provider installed for a session. It is nil by
 // default, so a detail screen advertises no extra action until `jc tui`
-// assembly (T-4.5) installs one. Tests replace it.
+// assembly installs ActionsProvider (detail_actions.go), which offers one "A"
+// chooser over the session's supported actions. Tests replace it.
 var DetailActions func(*session.Session) DetailActionProvider
 
 // providerBindings are the installed provider's bindings for obj, minus any
