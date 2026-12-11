@@ -96,12 +96,12 @@ func NewListScreen(entry tui.ResourceEntry) *ListScreen {
 }
 
 // NewListScreenForDestination opens the list already showing a saved or linked
-// query: dest.Query is the filter prompt's text (one chip per line, see
-// destinationQuery) and dest.Sort is "field" or "-field". A query that does not
+// query: dest.Query is the canonical chip text (see
+// EncodeDestinationQuery) and dest.Sort is "field" or "-field". A query that does not
 // parse is not applied; the list says so instead of silently showing everything.
 func NewListScreenForDestination(entry tui.ResourceEntry, dest session.Destination) *ListScreen {
 	l := NewListScreen(entry)
-	search, filters, err := parseDestinationQuery(dest.Query, l.filterBar.Fields)
+	search, filters, err := ParseDestinationQuery(dest.Query, l.filterBar.Fields)
 	if err != nil {
 		l.destErr = err.Error()
 	} else {
@@ -121,7 +121,7 @@ func NewListPickerForDestination(entry tui.ResourceEntry, dest session.Destinati
 // Destination is the navigation intent that reopens this view.
 func (l *ListScreen) Destination() session.Destination {
 	q := l.currentQuery()
-	return session.Destination{Resource: l.entry.Key, Query: destinationQuery(q.Search, q.Filters), Sort: q.Sort}
+	return session.Destination{Resource: l.entry.Key, Query: EncodeDestinationQuery(q.Search, q.Filters), Sort: q.Sort}
 }
 
 // SetFetcher allows injecting a custom fetcher (for tests).

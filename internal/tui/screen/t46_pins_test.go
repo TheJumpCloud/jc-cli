@@ -428,9 +428,9 @@ func TestT46DestinationValidation(t *testing.T) {
 		"query in a submenu":  {Destination: session.Destination{Resource: "reports", Query: "x"}},
 		"object and query":    {Destination: session.Destination{Resource: "users", ID: "x", Query: "y"}},
 		"control in id":       {Destination: session.Destination{Resource: "users", ID: "x\x1b[2J"}},
-		"credential field":    {Destination: res("users"), Filters: []config.PinFilter{{Field: "password", Op: "eq", Value: "x"}}},
-		"bad operator":        {Destination: res("users"), Filters: []config.PinFilter{{Field: "name", Op: "like", Value: "x"}}},
-		"unfilterable value":  {Destination: res("users"), Filters: []config.PinFilter{{Field: "name", Op: "eq", Value: "a=b"}}},
+		"credential field":    {Destination: session.Destination{Resource: "users", Query: "password:eq:x"}},
+		"bad operator":        {Destination: session.Destination{Resource: "users", Query: "name:like:x"}},
+		"unfilterable value":  {Destination: session.Destination{Resource: "users", Query: "name:eq:a=b"}},
 		"empty":               {},
 	}
 	for name, d := range bad {
@@ -446,7 +446,7 @@ func TestT46DestinationValidation(t *testing.T) {
 	if s, err := r.Screen(Destination{Destination: res("reports-saved")}); err != nil || s.Title() != "Saved Reports" {
 		t.Errorf("nested child: %v %v", s, err)
 	}
-	// The session package's text form: "~term" is a search, otherwise a filter.
+	// The session package's text form: chips, "~term" a search, otherwise a filter.
 	for q, check := range map[string]func(*ListScreen) bool{
 		"~alice":         func(l *ListScreen) bool { return l.filterBar.SearchTerm() == "alice" },
 		"department=Eng": func(l *ListScreen) bool { f := l.filterBar.Filters(); return len(f) == 1 && f[0].Value == "Eng" },

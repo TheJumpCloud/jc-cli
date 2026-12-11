@@ -16,6 +16,17 @@ import (
 )
 
 // Destination carries navigation intent without depending on a screen.
+//
+// Query (list destinations only; it is empty when ID is set) is the one
+// encoding every producer and consumer shares, the filter prompt's chip text:
+// one chip per line, either "~term" (a search, at most one) or "field:op:value"
+// with op one of eq ne gt gte lt lte. The value is everything after the second
+// colon, so it may hold = < > ! : ~ freely. Inside a chip a backslash, LF and CR
+// are written \\, \n and \r, and a chip is trimmed of edge whitespace. A control
+// character in the decoded chip is an error. The filter prompt's looser forms
+// ("os=macOS", "os:macOS", a bare word) are accepted when reading. Sort is
+// "field" or "-field". Build and read Query only with screen.EncodeDestinationQuery
+// and screen.ParseDestinationQuery; never concatenate it by hand.
 type Destination struct {
 	Resource, ID, Query, Sort string
 	InsightsScope             string
