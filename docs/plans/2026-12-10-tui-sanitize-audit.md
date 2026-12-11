@@ -66,4 +66,3 @@ Severity: **H** is tenant-controlled text that can reach the terminal as control
 - Go `%q` renderings, which escape controls.
 
 Suggested Wave 4 fix: one shared helper for detail and event field values and for `Error.Render` sinks. I did not check the `bundle`, `recipe` and API packages themselves.
-
