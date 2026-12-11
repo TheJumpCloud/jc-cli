@@ -109,10 +109,14 @@ func (a actionsAdapter) DetailBindings(obj DetailObject) []binding.Binding {
 
 // --- state ---
 
+// detailRefreshLinksMsg: the links of one target type changed; read them again.
+type detailRefreshLinksMsg struct{ target string }
+
 type detailActionPreviewMsg struct {
 	gen  int64
 	act  actions.Action
 	what string
+	label string
 	link string
 	plan *session.Plan
 	err  error
@@ -169,7 +173,6 @@ func (d *DetailScreen) openChooser() tea.Cmd {
 	}
 	pl := component.NewPickList(component.PickListOptions[actionChoice]{
 		ID: actionChoice.id, Search: actionChoice.label, Render: actionChoice.label, Noun: "actions",
-		OnEnter: d.chooseAction,
 	})
 	pl.SetItems(items)
 	d.chooser = pl
@@ -179,17 +182,35 @@ func (d *DetailScreen) openChooser() tea.Cmd {
 // chooserBindings: the chooser owns every key. Its filter is not offered (the
 // list is short), so j and k are always movement.
 func (d *DetailScreen) chooserBindings() []binding.Binding {
-	var out []binding.Binding
+	h := map[string]binding.Binding{}
 	for _, b := range d.chooser.Bindings() {
-		keys := b.Key.Keys()
-		switch keys[0] {
-		case "enter":
-			out = append(out, adv(groupAct, 95, "enter", "choose", keys, b.Handler, nil))
-		case "j":
-			out = append(out, adv(groupNav, 90, "j/k", "move", keys, b.Handler, nil))
-		case "k", "g", "G":
-			out = append(out, hid(b.Handler, nil, keys...))
+		h[b.Key.Keys()[0]] = b
+	}
+	// j and k wrap at the ends, so they always do something on a list of two or more.
+	step := func(move, wrap string) func() tea.Cmd {
+		return func() tea.Cmd {
+			before, _ := d.chooser.Selected()
+			h[move].Handler()
+			if now, _ := d.chooser.Selected(); now.id() == before.id() {
+				h[wrap].Handler()
+			}
+			return nil
 		}
+	}
+	var out []binding.Binding
+	if _, ok := h["j"]; ok {
+		out = append(out,
+			adv(groupNav, 90, "j/k", "move", h["j"].Key.Keys(), step("j", "g"), nil),
+			hid(step("k", "G"), nil, h["k"].Key.Keys()...),
+			hid(h["g"].Handler, nil, h["g"].Key.Keys()...),
+			hid(h["G"].Handler, nil, h["G"].Key.Keys()...),
+			// Not the list's OnEnter: that wraps the intent event and the callback in a batch.
+			adv(groupAct, 95, "enter", "choose", []string{"enter"}, func() tea.Cmd {
+				if c, ok := d.chooser.Selected(); ok {
+					return d.chooseAction(c)
+				}
+				return nil
+			}, nil))
 	}
 	return append(out, adv(groupAct, 80, "esc", "cancel", []string{"esc"}, func() tea.Cmd { d.chooser = nil; return nil }, nil))
 }
@@ -250,7 +271,7 @@ func (d *DetailScreen) startPreview(act actions.Action, label, caption, link str
 	d.actCancel = cancel
 	return tea.Batch(d.spinner.Tick, func() tea.Msg {
 		plan, err := act.Preview(ctx)
-		return detailActionPreviewMsg{gen: gen, act: act, what: caption, link: link, plan: plan, err: err}
+		return detailActionPreviewMsg{gen: gen, act: act, what: caption, label: label, link: link, plan: plan, err: err}
 	})
 }
 
@@ -266,8 +287,7 @@ func (d *DetailScreen) actionPreviewed(m detailActionPreviewMsg) tea.Cmd {
 		}
 		return d.actionFailed("Review failed", err.Error())
 	}
-	label := m.act.Label
-	d.confirm = component.NewConfirm(d.session, m.plan, func(a session.Action) { d.runAction(m.act, label, m.link, a) })
+	d.confirm = component.NewConfirm(d.session, m.plan, func(a session.Action) { d.runAction(m.act, m.label, m.link, a) })
 	d.confirmCaption, d.confirmVerb = safe(m.what), "confirm"
 	d.confirm.SetSize(max(d.width, 80), max(d.height-4, 12))
 	d.confirming = true
@@ -344,10 +364,12 @@ func (d *DetailScreen) actionDone(m detailActionResultMsg) tea.Cmd {
 	cmds := []tea.Cmd{flashCmd(text, sev)}
 	if status != actions.StatusFailed {
 		if m.link != "" {
-			delete(d.assocData, m.link) // the link list is stale: read it again
-			cmds = append(cmds, d.fetchAssoc())
+			// The object is unchanged; only its link list is stale.
+			link := m.link
+			cmds = append(cmds, func() tea.Msg { return detailRefreshLinksMsg{target: link} })
+		} else {
+			cmds = append(cmds, func() tea.Msg { return tui.RefreshListMsg{} })
 		}
-		cmds = append(cmds, func() tea.Msg { return tui.RefreshListMsg{} })
 	}
 	return tea.Batch(cmds...)
 }

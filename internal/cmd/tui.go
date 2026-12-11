@@ -23,6 +23,8 @@ func newTUICmd() *cobra.Command {
 			session := newTUISession()
 			// Supported writes for the detail screens; without this no action is offered.
 			installTUIActions(session)
+			// ... and the detail screen's A chooser reads them through this hook.
+			screen.DetailActions = screen.ActionsProvider
 			entries := tui.BuildRegistry()
 			home := screen.NewHomeScreen(entries)
 			app := tui.NewApp(home, session)

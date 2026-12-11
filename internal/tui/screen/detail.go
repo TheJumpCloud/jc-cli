@@ -340,6 +340,13 @@ func (d *DetailScreen) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		return d, d.openChooser()
 
+	case detailRefreshLinksMsg:
+		delete(d.assocData, msg.target)
+		if d.activeTab != 1 || len(d.assocTargets) == 0 || d.assocTargets[d.assocTargetIdx] != msg.target {
+			return d, nil
+		}
+		return d, d.fetchAssoc()
+
 	case detailActionPreviewMsg:
 		if msg.gen != d.actGen {
 			if msg.plan != nil {
@@ -690,9 +697,13 @@ func (d *DetailScreen) Bindings() []binding.Binding {
 	}
 	// While a write is in flight, back, delete, edit and actions only explain; the result must land.
 	inflight := func() tea.Cmd { return teach(d.inflightText())() }
+	inflightKeys := []string{"esc", "D", "e", "E"}
+	if d.inflight() { // only then: the provider's A and . must not look taken
+		inflightKeys = append(inflightKeys, "A", ".")
+	}
 	bs := []binding.Binding{
 		hid(popCmd, func() bool { return !d.inflight() }, "esc"),
-		hid(inflight, d.inflight, "esc", "D", "e", "E", "A", "."),
+		hid(inflight, d.inflight, inflightKeys...),
 		hid(teach("Delete moved to D"), nil, "d"),
 		adv(tabGroup, 85, "tab", tabDesc, []string{"tab"}, d.toggleTab, func() bool { return len(d.assocTargets) > 0 && loaded }),
 	}
