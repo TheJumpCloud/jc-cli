@@ -135,9 +135,8 @@ func (d *DetailScreen) headerLines(w int) []string {
 	if d.session != nil && d.session.Role() != "" {
 		segs = append(segs, style.DimRow.Render("read-only"))
 	}
-	line := strings.Join(segs, "  ")
 	// A long ID wraps rather than being cut: it is the one thing the operator may need whole.
-	wrapped := wrapCells(line, w)
+	wrapped := flowSegments(segs, w)
 	if len(wrapped) > 3 {
 		wrapped = wrapped[:3]
 	}
@@ -231,4 +230,30 @@ func (d *DetailScreen) fieldsBody(w, avail int) []string {
 	top := d.viewport.YOffset
 	pos := fmt.Sprintf("lines %d-%d of %d  j/k: scroll", top+1, min(top+d.viewport.Height, len(lines)), len(lines))
 	return append(strings.Split(d.viewport.View(), "\n"), style.DimRow.Render(cellTrunc(pos, w)))
+}
+
+// flowSegments packs segments onto lines of at most w cells without splitting
+// a segment unless it alone is wider than w.
+func flowSegments(segs []string, w int) []string {
+	var lines []string
+	cur := ""
+	for _, s := range segs {
+		switch {
+		case cur == "":
+			cur = s
+		case lipgloss.Width(cur)+2+lipgloss.Width(s) <= w:
+			cur += "  " + s
+		default:
+			lines = append(lines, cur)
+			cur = s
+		}
+	}
+	if cur != "" {
+		lines = append(lines, cur)
+	}
+	var out []string
+	for _, l := range lines {
+		out = append(out, wrapCells(l, w)...)
+	}
+	return out
 }

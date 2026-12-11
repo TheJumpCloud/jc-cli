@@ -130,7 +130,7 @@ func relTime(now, t time.Time) string {
 		s = fmt.Sprintf("%dh", int(d/time.Hour))
 	case d < 60*24*time.Hour:
 		s = fmt.Sprintf("%dd", int(d/(24*time.Hour)))
-	case d < 730*24*time.Hour:
+	case d < 365*24*time.Hour:
 		s = fmt.Sprintf("%dmo", int(d/(30*24*time.Hour)))
 	default:
 		s = fmt.Sprintf("%dy", int(d/(365*24*time.Hour)))
@@ -229,6 +229,10 @@ func buildFields(key string, sc schema.ResourceSchema, id string, data json.RawM
 	if err = json.Unmarshal(data, &obj); err != nil {
 		return nil, 0, err
 	}
+	known := map[string]bool{}
+	for _, f := range sc.Fields {
+		known[f.Name] = true
+	}
 	used := map[string]bool{}
 	row := func(k string) detailRow {
 		used[k] = true
@@ -244,6 +248,7 @@ func buildFields(key string, sc schema.ResourceSchema, id string, data json.RawM
 			raw, ok := obj[k]
 			used[k] = true
 			switch {
+			case !ok && !known[k]: // a layout name the schema does not promise: not worth a row
 			case !ok && all:
 				rows = append(rows, missing(k))
 			case !ok:

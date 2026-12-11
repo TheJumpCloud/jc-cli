@@ -509,7 +509,13 @@ func (d *DetailScreen) edit() (tea.Cmd, bool) {
 }
 
 func (d *DetailScreen) yank() tea.Cmd {
-	flash := CopyToClipboard(d.id).Flash("Copied: " + d.id)
+	// The clipboard gets the exact ID; only the toast text is sanitized.
+	flash := CopyToClipboard(d.id).Flash("Copied: " + safe(d.id))
+	return func() tea.Msg { return flash }
+}
+
+func (d *DetailScreen) copyCLILine(line string) tea.Cmd {
+	flash := CopyToClipboard(line).Flash("Copied: " + safe(line))
 	return func() tea.Msg { return flash }
 }
 
@@ -666,10 +672,10 @@ func (d *DetailScreen) Bindings() []binding.Binding {
 		hid(editAlias, func() bool { return canEdit }, "E"),
 		adv(groupAct, 60, "y", "copy id", []string{"y"}, d.yank, nil),
 		hid(func() tea.Cmd {
-			f := CopyToClipboard(d.id).Flash("Copied: " + d.id)
+			f := CopyToClipboard(d.id).Flash("Copied: " + safe(d.id))
 			return aliasFlash(f, "Copy ID moved to y")
 		}, nil, "c"),
-		adv(groupAct, 7, "Y", "copy CLI", []string{"Y"}, func() tea.Cmd { return copyCLI(cli) }, func() bool { return loaded && cliOK }),
+		adv(groupAct, 7, "Y", "copy CLI", []string{"Y"}, func() tea.Cmd { return d.copyCLILine(cli) }, func() bool { return loaded && cliOK }),
 		adv(groupAct, 8, "ctrl+e", "export", []string{"ctrl+e"}, func() tea.Cmd { d.exporting = true; return nil }, func() bool { return loaded }),
 		adv(groupAct, 9, "b", "pin", []string{"b"}, d.pin, func() bool { return loaded }),
 		adv(groupAct, 6, "r", refreshDesc, []string{"r"}, d.refresh, nil),
