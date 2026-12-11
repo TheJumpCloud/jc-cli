@@ -199,7 +199,7 @@ func customAreaEntries() []ResourceEntry {
 				return envelopeList(ctx, c, googleemm.EnterprisesEndpoint, "enterprises", "count")
 			}),
 		subMenu("identity-risk", "Identity Risk", CategorySecurity,
-			readOnlyEntry("identity-risk-events", "Risk Detections (latest 100)", CategorySecurity, "objectId", "identityDisplayName",
+			readOnlyEntry("identity-risk-events", "Risk Detections (Latest 100)", CategorySecurity, "objectId", "identityDisplayName",
 				[]string{"level", "score", "identityDisplayName", "applicationDisplayName", "resolutionStatus", "lastOccurrenceAt"},
 				func(ctx context.Context, c *api.V2Client) ([]json.RawMessage, int, error) {
 					raw, err := c.Get(ctx, identityrisk.EventsEndpoint+"?limit=100")
@@ -208,7 +208,7 @@ func customAreaEntries() []ResourceEntry {
 					}
 					return identityrisk.ParseEvents(raw)
 				}),
-			readOnlyEntry("identity-risk-identities", "Risky Identities (30 days)", CategorySecurity, "identityObjectId", "displayName",
+			readOnlyEntry("identity-risk-identities", "Risky Identities (30 Days)", CategorySecurity, "identityObjectId", "displayName",
 				[]string{"displayName", "identifier", "count", "identityObjectId"},
 				func(ctx context.Context, c *api.V2Client) ([]json.RawMessage, int, error) {
 					raw, err := c.Get(ctx, identityrisk.IdentitiesEndpoint+"?"+riskWindow().Encode())
@@ -225,7 +225,7 @@ func customAreaEntries() []ResourceEntry {
 				[]string{"name", "id"}, pwmList(pwm.GroupsEndpoint)),
 		),
 		subMenu("password-vault", "Password Vault", CategoryAccess,
-			readOnlyEntry("password-vault-credentials", "Credentials (no secrets)", CategoryAccess, "id", "name",
+			readOnlyEntry("password-vault-credentials", "Credentials (No Secrets)", CategoryAccess, "id", "name",
 				[]string{"name", "credentialType", "username", "folderName", "archived"},
 				vaultList(passwordvault.CredentialsEndpoint, "credentials")),
 			readOnlyEntry("password-vault-websites", "Websites", CategoryAccess, "id", "name",

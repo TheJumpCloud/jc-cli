@@ -138,3 +138,58 @@ func TestSubMenuScreen_EnterOnSecondItem(t *testing.T) {
 		t.Errorf("pushed screen title = %q, want 'M365'", pushMsg.Screen.Title())
 	}
 }
+
+// The footer comes from Bindings; esc stays as an unadvertised back key.
+func TestSubMenuScreen_BindingsAndHints(t *testing.T) {
+	s := NewSubMenuScreen("Cloud Directories", []tui.ResourceEntry{{Key: "gsuite", DisplayName: "Google Workspace"}})
+	if got := hints(s.Bindings()); got != "enter:open" {
+		t.Errorf("hints = %q, want only enter:open", got)
+	}
+	if _, cmd := s.Update(tea.KeyMsg{Type: tea.KeyEsc}); cmd == nil {
+		t.Error("esc must still go back")
+	}
+	empty := NewSubMenuScreen("Empty", nil)
+	if _, cmd := empty.Update(tea.KeyMsg{Type: tea.KeyEnter}); cmd != nil || hints(empty.Bindings()) != "" {
+		t.Errorf("enter on nothing: cmd=%v hints=%q", cmd, hints(empty.Bindings()))
+	}
+}
+
+// The focused child's description is on screen, and a short terminal keeps
+// the cursor, not the chrome.
+func TestSubMenuScreen_DescriptionAndFit(t *testing.T) {
+	var parent tui.ResourceEntry
+	for _, e := range tui.BuildRegistry() {
+		if e.Key == "access-cert" {
+			parent = e
+		}
+	}
+	s := NewSubMenuScreen(parent.DisplayName, parent.SubMenu)
+	s.SetSession(t36WritableSession())
+	s.Update(tea.WindowSizeMsg{Width: 80, Height: 24})
+	v := s.View()
+	if !strings.Contains(v, "> Campaigns") || !strings.Contains(v, "Campaigns: ") || !strings.Contains(v, " ro") || strings.HasPrefix(v, "\n") {
+		t.Errorf("view:\n%s", v)
+	}
+	s.Update(tea.KeyMsg{Type: tea.KeyDown})
+	if v := s.View(); !strings.Contains(v, "> Campaign Runs") || !strings.Contains(v, "Campaign Runs: ") {
+		t.Errorf("after down:\n%s", v)
+	}
+	for _, h := range []int{1, 2, 3, 4} {
+		s.Update(tea.WindowSizeMsg{Width: 80, Height: h})
+		v := s.View()
+		if n := len(strings.Split(v, "\n")); n > h {
+			t.Errorf("height %d: %d lines", h, n)
+		}
+		if h >= 2 && !strings.Contains(v, "Campaign Runs") {
+			t.Errorf("height %d: cursor row missing:\n%s", h, v)
+		}
+	}
+}
+
+func TestSubMenuScreen_SanitizesText(t *testing.T) {
+	s := NewSubMenuScreen("Evil\x1b[2J", []tui.ResourceEntry{{Key: "x", DisplayName: "Name\x1b]0;x\x07", Description: "d\x1b[31m"}})
+	s.Update(tea.WindowSizeMsg{Width: 80, Height: 10})
+	if strings.ContainsAny(s.View(), "\x1b\a") {
+		t.Errorf("control sequence in %q", s.View())
+	}
+}

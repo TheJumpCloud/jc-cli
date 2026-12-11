@@ -237,7 +237,7 @@ func TestT36BusyHeaderAndLeave(t *testing.T) {
 	}
 }
 
-// Pins: a failed save is an error flash, and the in-memory toggle stays.
+// Pins: a failed save is an error flash, and the pin is not shown (T-4.6 reverts).
 func TestT36BookmarkSaveErrorFlash(t *testing.T) {
 	e := newUXEnv(t)
 	t36Routes(e)
@@ -247,14 +247,14 @@ func TestT36BookmarkSaveErrorFlash(t *testing.T) {
 	d.Key("b")
 	d.Settle()
 	v := d.View()
-	if !strings.Contains(v, "Could not save bookmark: disk full") || strings.Contains(v, "Bookmarked") {
+	if !strings.Contains(v, "Could not save pins: disk full") || strings.Contains(v, "Pinned") {
 		t.Fatalf("save error not surfaced:\n%s", v)
 	}
 	if strings.Contains(v, "\x1b[31m") {
 		t.Fatal("error text must be sanitized")
 	}
-	if len(h.bookmarks) != 1 {
-		t.Fatal("the in-memory bookmark must survive a failed save")
+	if len(h.pins) != 0 {
+		t.Fatal("a failed save must leave no pin behind")
 	}
 }
 
