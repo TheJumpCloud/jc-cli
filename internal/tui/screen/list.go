@@ -49,11 +49,12 @@ type ListScreen struct {
 
 	all         []json.RawMessage // loaded rows, in server order (the table shows a view of them)
 	pg          listPager
-	loading     bool  // a first-page request is in flight (rows, if any, stay visible)
-	loadErr     error // the first page failed and there are no rows to keep
-	refreshErr  error // a refresh failed; the older rows are still shown
-	notFound    bool  // a known integration answered 404: not configured
-	provisional bool  // rows on screen answer the previous query; the new one is loading
+	loading     bool          // a first-page request is in flight (rows, if any, stay visible)
+	loadErr     error         // the first page failed and there are no rows to keep
+	refreshErr  error         // a refresh failed; the older rows are still shown
+	rf          *refreshState // a refresh still walking back to the user's depth
+	notFound    bool          // a known integration answered 404: not configured
+	provisional bool          // rows on screen answer the previous query; the new one is loading
 	preview     component.QueryInput
 	destErr     string
 	started     time.Time
@@ -399,6 +400,10 @@ func (l *ListScreen) stopLoading() tea.Cmd {
 	wasFirst := l.pg.first
 	l.cancelLoad()
 	l.loading = false
+	if l.rf != nil && !wasFirst {
+		l.commitRefresh() // the pages already fetched are fresh; keep them
+	}
+	l.rf = nil
 	switch {
 	case !wasFirst:
 		l.pg.cancelled = true // the rows are kept; m resumes

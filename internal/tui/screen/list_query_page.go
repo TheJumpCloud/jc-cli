@@ -22,7 +22,20 @@ const (
 	// before the next page is requested.
 	listNearEnd     = 10
 	listPageTimeout = 30 * time.Second
+	// listRefreshPages caps the pages one refresh fetches (the first included)
+	// while it works its way back to where the user was.
+	listRefreshPages = 10
 )
+
+// refreshState is a refresh that is still walking back to the user's depth.
+// The old rows stay on screen (l.all is untouched) while the new pages
+// collect here; commitRefresh swaps them in at once, so the list never blanks
+// and the cursor never visits a wrong row.
+type refreshState struct {
+	depth int // rows loaded when the refresh began
+	pages int
+	rows  []json.RawMessage
+}
 
 // listPageMsg is the result of one page request. Query and Seq identify the
 // request: a reply that is not the current one is dropped.
@@ -192,6 +205,11 @@ func (l *ListScreen) startFirst(refresh bool) tea.Cmd {
 	src := l.source()
 	seq := fetch.NextGeneration()
 	id := src.q.identity() + "|" + src.sort
+	l.rf = nil
+	keepDepth := 0
+	if refresh && l.pg.query == id && !l.provisional {
+		keepDepth = len(l.all)
+	}
 	if l.pg.query != id { // another query: nothing of the old paging state applies
 		l.pg = listPager{}
 		l.provisional = len(l.all) > 0 // old rows stay up, marked, until the new reply
@@ -208,6 +226,9 @@ func (l *ListScreen) startFirst(refresh bool) tea.Cmd {
 	if run == nil { // a fresh cache hit: no request at all
 		l.pg.seq, l.pg.cancel = 0, nil
 		return nil
+	}
+	if keepDepth > 0 {
+		l.rf = &refreshState{depth: keepDepth}
 	}
 	return l.pageCmd(run, seq, l.pg.query, true)
 }
@@ -272,16 +293,64 @@ func (l *ListScreen) applyPage(m listPageMsg) tea.Cmd {
 	}
 	l.pg.seq, l.pg.cancel = 0, nil
 	if m.Err != nil {
+		if l.rf != nil && m.First {
+			l.rf = nil // the old rows are still the answer; pageFailed says the refresh failed
+		} else if l.rf != nil {
+			l.commitRefresh() // keep the fresh pages that did arrive; the error is the next page's
+		}
 		return l.pageFailed(m)
 	}
-	// Only the cursor requests the next page (maybeMore): a reply never chains
-	// into another request, so a local match cannot walk the whole tenant.
-	if m.First {
+	// Only the cursor requests the next page (maybeMore), except while a
+	// refresh walks back to the user's place: a reply never chains otherwise,
+	// so a local match cannot walk the whole tenant.
+	switch {
+	case l.rf != nil:
+		if m.First {
+			l.rf.rows = append([]json.RawMessage(nil), m.Result.Rows...)
+			l.setPager(m.Result, false)
+		} else {
+			l.rf.rows = append(l.rf.rows, m.Result.Rows...)
+			l.appendState(m.Result)
+		}
+		return l.refreshAdvance()
+	case m.First:
 		l.applyFirst(m.Result, false)
-	} else {
+	default:
 		l.appendPage(m.Result)
 	}
 	return nil
+}
+
+// refreshAdvance asks for one more page of a refresh, or ends it: the row the
+// user is on is back, the old depth is reached, the data ran out, or the page
+// cap was hit. At most one request is ever outstanding; Esc cancels it.
+func (l *ListScreen) refreshAdvance() tea.Cmd {
+	rs := l.rf
+	rs.pages++
+	if k := l.selectedKey(); rs.pages < listRefreshPages && l.pg.more && len(rs.rows) < rs.depth && (k == "" || l.indexOfKey(rs.rows, k) < 0) {
+		if cmd := l.loadMore(); cmd != nil {
+			return cmd
+		}
+	}
+	l.commitRefresh()
+	return nil
+}
+
+// commitRefresh swaps the collected rows in, keeping the cursor on its row.
+func (l *ListScreen) commitRefresh() {
+	rs := l.rf
+	l.rf = nil
+	if rs == nil || rs.pages == 0 {
+		return
+	}
+	keep, cursor := l.selectedKey(), l.table.Cursor
+	l.all, l.loading = rs.rows, false
+	if len(l.entry.Schema.DefaultFields) == 0 && len(rs.rows) > 0 {
+		if cols := columnNames(rs.rows[0]); len(cols) > 0 {
+			l.setColumns(cols)
+		}
+	}
+	l.rebuild(keep, cursor)
 }
 
 func (l *ListScreen) pageFailed(m listPageMsg) tea.Cmd {
@@ -319,11 +388,7 @@ func (l *ListScreen) applyFirst(res fetch.PageResult, stale bool) {
 	}
 	l.all = append([]json.RawMessage(nil), res.Rows...)
 	l.provisional, l.loading = false, stale
-	l.pg.traversal, l.pg.last, l.refreshErr = replayTraversal(res), res, nil
-	l.pg.next, l.pg.more, l.pg.complete, l.pg.total = res.Continuation, res.Continuation != "", res.Complete, res.Total
-	l.pg.capped = !res.Complete && res.Continuation == "" && res.Total != nil && *res.Total > len(res.Rows)
-	l.pg.fetchedAt, l.pg.stale = res.FetchedAt, stale
-	l.loadErr = nil
+	l.setPager(res, stale)
 	if len(l.entry.Schema.DefaultFields) == 0 && len(res.Rows) > 0 {
 		if cols := columnNames(res.Rows[0]); len(cols) > 0 {
 			l.setColumns(cols)
@@ -332,17 +397,31 @@ func (l *ListScreen) applyFirst(res fetch.PageResult, stale bool) {
 	l.rebuild(keep, cursor)
 }
 
+// setPager records a first page's paging state (not its rows).
+func (l *ListScreen) setPager(res fetch.PageResult, stale bool) {
+	l.pg.traversal, l.pg.last, l.refreshErr = replayTraversal(res), res, nil
+	l.pg.next, l.pg.more, l.pg.complete, l.pg.total = res.Continuation, res.Continuation != "", res.Complete, res.Total
+	l.pg.capped = !res.Complete && res.Continuation == "" && res.Total != nil && *res.Total > len(res.Rows)
+	l.pg.fetchedAt, l.pg.stale = res.FetchedAt, stale
+	l.loadErr = nil
+}
+
 // appendPage adds a continuation page without moving the cursor off its row.
 func (l *ListScreen) appendPage(res fetch.PageResult) {
 	keep, cursor := l.selectedKey(), l.table.Cursor
-	l.pg.last = res
 	l.all = append(l.all, res.Rows...)
+	l.appendState(res)
+	l.rebuild(keep, cursor)
+}
+
+// appendState records a continuation page's paging state (not its rows).
+func (l *ListScreen) appendState(res fetch.PageResult) {
+	l.pg.last = res
 	l.pg.next, l.pg.more, l.pg.complete = res.Continuation, res.Continuation != "", res.Complete
 	if res.Total != nil {
 		l.pg.total = res.Total
 	}
 	l.pg.fetchedAt = res.FetchedAt
-	l.rebuild(keep, cursor)
 }
 
 func notFound(err error) bool {
