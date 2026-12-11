@@ -268,11 +268,15 @@ func (f *FormScreen) Bindings() []binding.Binding {
 	case f.submitting:
 		return []binding.Binding{hid(teach("Saving, wait for it to finish"), nil, "esc")}
 	case f.confirm != nil:
+		cancel := func() tea.Cmd { return f.confirmKey(tea.KeyMsg{Type: tea.KeyEsc}) }
+		if f.confirm.Phase() == component.PhaseTyping {
+			// Printable keys are the typed phrase; only esc is a binding.
+			return []binding.Binding{adv(groupAct, 90, "esc", "cancel", []string{"esc"}, cancel, nil)}
+		}
+		// Lowercase only: Y means "copy CLI" elsewhere and must never confirm a write.
 		return []binding.Binding{
-			adv(groupAct, 100, "y", "confirm", []string{"y", "Y"}, func() tea.Cmd { return f.confirmKey(keyRune('y')) }, nil),
-			adv(groupAct, 90, "n/esc", "cancel", []string{"n", "N", "esc"}, func() tea.Cmd {
-				return f.confirmKey(tea.KeyMsg{Type: tea.KeyEsc})
-			}, nil),
+			adv(groupAct, 100, "y", "confirm", []string{"y"}, func() tea.Cmd { return f.confirmKey(keyRune('y')) }, nil),
+			adv(groupAct, 90, "n/esc", "cancel", []string{"n", "esc"}, cancel, nil),
 		}
 	}
 	verb := f.verb()

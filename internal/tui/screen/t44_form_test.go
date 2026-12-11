@@ -502,6 +502,29 @@ func TestT44ZeroWritePaths(t *testing.T) {
 			t.Fatal("dismissed plan wrote")
 		}
 	})
+	t.Run("capital Y never confirms", func(t *testing.T) {
+		e, d, f := t44Mount(t, uxEntry(t, "users"), "edit", userJSON, t36WritableSession(), 100, 40)
+		t44Fill(f, map[string]string{"username": "renamed"})
+		d.Key("ctrl+s", "Y")
+		d.Settle()
+		if t26Writes(e) != 0 || !f.Confirming() {
+			t.Fatalf("Y acted on the plan (writes=%d):\n%s", t26Writes(e), d.View())
+		}
+		d.Key("y")
+		d.Settle()
+		if t26Writes(e) != 1 {
+			t.Fatalf("lowercase y wrote %d, want 1", t26Writes(e))
+		}
+	})
+	t.Run("capital Y never discards", func(t *testing.T) {
+		_, d, f := t44Mount(t, uxEntry(t, "users"), "edit", userJSON, t36WritableSession(), 100, 40)
+		t44Fill(f, map[string]string{"username": "renamed"})
+		d.Key("esc", "Y")
+		d.Settle()
+		if !f.Dirty() || !f.Confirming() {
+			t.Fatalf("Y discarded a dirty form:\n%s", d.View())
+		}
+	})
 	t.Run("unchanged", func(t *testing.T) {
 		e, d, _ := t44Mount(t, uxEntry(t, "users"), "edit", userJSON, t36WritableSession(), 100, 40)
 		d.Key("ctrl+s")
