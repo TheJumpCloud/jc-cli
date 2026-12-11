@@ -252,6 +252,10 @@ func (f *FilterBar) Suggestions() []string {
 	return out
 }
 
+// CanComplete reports whether Tab would do something: a field matches the word,
+// or a cycle through several matches is under way.
+func (f *FilterBar) CanComplete() bool { return len(f.Suggestions()) > 0 || len(f.tabs) > 1 }
+
 func (f *FilterBar) changed() tea.Cmd {
 	filters, search := f.Filters(), f.SearchTerm()
 	return func() tea.Msg { return FilterChangedMsg{Filters: filters, SearchTerm: search} }

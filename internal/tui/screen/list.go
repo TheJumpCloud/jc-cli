@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"regexp"
 	"strings"
@@ -59,6 +60,7 @@ type ListScreen struct {
 	started     time.Time
 	now         func() time.Time
 
+	rebuilds               int // how often the displayed rows were recomputed (tests: never per frame)
 	colsDirty              bool
 	visibleCols, totalCols int
 }
@@ -246,6 +248,7 @@ func (l *ListScreen) indexOfKey(rows []json.RawMessage, key string) int {
 // sort. It runs when data or the query changes, never per frame. The cursor
 // follows keepKey; without it, oldCursor is clamped (a negative one means top).
 func (l *ListScreen) rebuild(keepKey string, oldCursor int) {
+	l.rebuilds++
 	q := l.currentQuery()
 	rows := l.all
 	if q.filtered() && !l.serverQuery() {
@@ -511,7 +514,7 @@ func (l *ListScreen) Bindings() []binding.Binding {
 		return []binding.Binding{
 			adv(groupAct, 90, "enter", "apply", []string{"enter"}, fwd(tea.KeyMsg{Type: tea.KeyEnter}), func() bool { return typed }),
 			adv(groupAct, 80, "esc", "done", []string{"esc"}, fwd(tea.KeyMsg{Type: tea.KeyEsc}), nil),
-			adv(groupAct, 70, "tab", "field", []string{"tab"}, fwd(tea.KeyMsg{Type: tea.KeyTab}), func() bool { return len(l.filterBar.Suggestions()) > 0 }),
+			adv(groupAct, 70, "tab", "field", []string{"tab"}, fwd(tea.KeyMsg{Type: tea.KeyTab}), func() bool { return l.filterBar.CanComplete() }),
 			adv(groupAct, 60, "backspace", "remove chip", []string{"backspace"}, fwd(tea.KeyMsg{Type: tea.KeyBackspace}), func() bool { return !typed && l.filterBar.HasChips() }),
 		}
 	case l.exporting:
@@ -888,7 +891,12 @@ func (l *ListScreen) statusLine() string {
 	}
 	switch {
 	case l.pg.pageErr != nil:
-		warn("page failed (rows kept): " + safe(l.pg.pageErr.Error()) + " · m: retry")
+		msg := "page failed (rows kept): " + safe(l.pg.pageErr.Error())
+		var fe *fetch.FetchError
+		if errors.As(l.pg.pageErr, &fe) && fe.RetryAfter > 0 {
+			msg += fmt.Sprintf(" · the server asks for %ds", int((fe.RetryAfter+time.Second-1)/time.Second))
+		}
+		warn(msg + " · m: retry")
 	case l.pg.inflight() && !l.pg.first:
 		s = append(s, l.spinner.View()+" loading more…")
 	case l.pg.cancelled:

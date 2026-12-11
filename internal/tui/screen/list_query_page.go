@@ -274,12 +274,14 @@ func (l *ListScreen) applyPage(m listPageMsg) tea.Cmd {
 	if m.Err != nil {
 		return l.pageFailed(m)
 	}
+	// Only the cursor requests the next page (maybeMore): a reply never chains
+	// into another request, so a local match cannot walk the whole tenant.
 	if m.First {
 		l.applyFirst(m.Result, false)
-		return l.maybeMore()
+	} else {
+		l.appendPage(m.Result)
 	}
-	l.appendPage(m.Result)
-	return l.maybeMore()
+	return nil
 }
 
 func (l *ListScreen) pageFailed(m listPageMsg) tea.Cmd {

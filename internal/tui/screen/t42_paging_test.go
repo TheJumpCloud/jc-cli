@@ -74,6 +74,9 @@ outer:
 }
 
 func (b *t42Backend) page(rows []json.RawMessage, skip, limit int) (int, string) {
+	if rows == nil {
+		rows = []json.RawMessage{} // a real server answers [], never null
+	}
 	total := len(rows)
 	if skip > total {
 		skip = total
@@ -731,4 +734,33 @@ func TestT42DestinationConstructors(t *testing.T) {
 		t.Fatalf("picker: %q", got)
 	}
 	_ = d
+}
+
+// A cursor-paged endpoint behind skip paging repeats its first page forever;
+// the traversal guard stops it instead of duplicating rows.
+func TestT42RepeatedPageStopsTraversal(t *testing.T) {
+	e := newUXEnv(t)
+	var reqs int
+	same := make([]json.RawMessage, 100)
+	for i := range same {
+		same[i] = uxRaw(`{"id":"p%03d","name":"policy %03d"}`, i, i)
+	}
+	e.Net.On("GET", "/api/v2/policies", func(*http.Request, []byte) (int, string) {
+		reqs++
+		out, _ := json.Marshal(same) // ignores skip: always page one
+		return http.StatusOK, string(out)
+	})
+	l := NewListScreen(uxEntry(t, "policies"))
+	d := t42Mount(e, l, 100, 30, t36WritableSession(), true)
+	d.Key("G")
+	d.Settle()
+	v := d.View()
+	if len(l.table.Rows) != 100 || l.pg.more || !strings.Contains(v, "stopped: the server repeated a page") || reqs != 2 {
+		t.Fatalf("%d rows, %d requests, more=%v:\n%s", len(l.table.Rows), reqs, l.pg.more, v)
+	}
+	d.Key("G")
+	d.Settle()
+	if reqs != 2 {
+		t.Fatal("kept requesting after the traversal stopped")
+	}
 }
