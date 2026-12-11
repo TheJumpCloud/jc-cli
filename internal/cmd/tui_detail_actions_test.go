@@ -477,7 +477,7 @@ func chooserRows(view string) []string {
 	for _, l := range strings.Split(view, "\n") {
 		t := strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(l), style.Glyphs().Selected))
 		switch {
-		case strings.HasPrefix(t, "───"):
+		case strings.Trim(t, "─-") == "" && len(t) > 20: // a horizontal rule, in either glyph set
 			in = !in && len(rows) == 0
 		case in && t != "":
 			rows = append(rows, strings.TrimSuffix(t, " [destructive]"))
