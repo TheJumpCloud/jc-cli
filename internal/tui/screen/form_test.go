@@ -25,16 +25,16 @@ func testIPListEntry() tui.ResourceEntry {
 
 func TestFormScreen_CreateTitle(t *testing.T) {
 	f := NewFormScreen(testIPListEntry(), "create", nil)
-	if f.Title() != "New IP Lists" {
-		t.Errorf("Title = %q, want 'New IP Lists'", f.Title())
+	if f.Title() != "New IP list" {
+		t.Errorf("Title = %q, want 'New IP list'", f.Title())
 	}
 }
 
 func TestFormScreen_EditTitle(t *testing.T) {
 	data := json.RawMessage(`{"id":"abc123","name":"My List"}`)
 	f := NewFormScreen(testIPListEntry(), "edit", data)
-	if f.Title() != "Edit IP Lists" {
-		t.Errorf("Title = %q, want 'Edit IP Lists'", f.Title())
+	if f.Title() != "Edit IP list My List" {
+		t.Errorf("Title = %q, want 'Edit IP list My List'", f.Title())
 	}
 }
 
@@ -63,7 +63,7 @@ func TestFormScreen_RequiredFieldMarker(t *testing.T) {
 	f.Update(tea.WindowSizeMsg{Width: 80, Height: 40})
 
 	view := f.View()
-	if !strings.Contains(view, "name *") {
+	if !strings.Contains(view, "Name *") {
 		t.Error("view should show required marker for 'name' field")
 	}
 }
@@ -129,16 +129,16 @@ func TestFormScreen_BoolToggle(t *testing.T) {
 
 	initial := f.fields[boolIdx].boolVal
 
-	// Press 'l' to toggle.
-	f.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("l")})
+	// Press space (a real terminal sends KeySpace) to toggle.
+	f.Update(tea.KeyMsg{Type: tea.KeySpace, Runes: []rune(" ")})
 	if f.fields[boolIdx].boolVal == initial {
-		t.Error("boolVal should have toggled after 'l'")
+		t.Error("boolVal should have toggled after space")
 	}
 
-	// Press 'h' to toggle back.
-	f.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("h")})
+	// Press right to toggle back.
+	f.Update(tea.KeyMsg{Type: tea.KeyRight})
 	if f.fields[boolIdx].boolVal != initial {
-		t.Error("boolVal should have toggled back after 'h'")
+		t.Error("boolVal should have toggled back after right")
 	}
 }
 
@@ -397,7 +397,7 @@ func TestFormScreen_KTypesInTextField(t *testing.T) {
 	}
 }
 
-func TestFormScreen_KNavigatesOnBoolField(t *testing.T) {
+func TestFormScreen_KDoesNotNavigateOnBoolField(t *testing.T) {
 	f := NewFormScreen(testUserEntry(), "create", nil)
 	f.Update(tea.WindowSizeMsg{Width: 80, Height: 40})
 
@@ -418,10 +418,11 @@ func TestFormScreen_KNavigatesOnBoolField(t *testing.T) {
 		f.Update(tea.KeyMsg{Type: tea.KeyDown})
 	}
 
-	// 'k' on a bool field should navigate up.
+	// j/k never navigate, even where nothing is typed.
 	f.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("k")})
-	if f.focusIdx != boolIdx-1 {
-		t.Errorf("focusIdx = %d after 'k' on bool field, want %d", f.focusIdx, boolIdx-1)
+	f.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("j")})
+	if f.focusIdx != boolIdx {
+		t.Errorf("focusIdx = %d after j/k on bool field, want %d", f.focusIdx, boolIdx)
 	}
 }
 

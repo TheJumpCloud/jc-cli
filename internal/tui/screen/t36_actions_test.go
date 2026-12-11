@@ -174,7 +174,7 @@ func TestT36EditAlias(t *testing.T) {
 	d.Settle()
 	d.Key("E")
 	d.Settle()
-	if v := d.View(); !strings.Contains(v, "Edit Users") || !strings.Contains(v, "Edit moved to e") {
+	if v := d.View(); !strings.Contains(v, "Edit user user01") || !strings.Contains(v, "Edit moved to e") {
 		t.Fatalf("E should open the edit form and name the new key:\n%s", d.View())
 	}
 }
