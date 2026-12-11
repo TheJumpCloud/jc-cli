@@ -3,6 +3,7 @@ package component
 import (
 	"encoding/json"
 	"fmt"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -106,5 +107,24 @@ func BenchmarkTableV2Render(b *testing.B) {
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
 		tbl.View()
+	}
+}
+
+func TestT47VisibleColumnsMatchesTheHeader(t *testing.T) {
+	tb := Table{Specs: []Column{{Key: "a", Title: "Alpha", MinWidth: 10}, {Key: "b", Title: "Beta", MinWidth: 10}, {Key: "c", Title: "Gamma", MinWidth: 10}, {Key: "d", Title: "Delta", MinWidth: 10}},
+		Rows: []json.RawMessage{json.RawMessage(`{"a":"1","b":"2","c":"3","d":"4"}`)}}
+	for _, w := range []int{0, 14, 26, 40, 60, 120} {
+		for off := 0; off < 3; off++ {
+			tb.Width, tb.HorizontalOffset = w, off
+			header, _, _ := strings.Cut(ansi.Strip(tb.View()), "\n")
+			want := 0
+			// The old parse also counted the trailing "1/1" position: an overcount.
+			if h := strings.TrimSpace(regexp.MustCompile(`\s+\d+/\d+$`).ReplaceAllString(header, "")); h != "" {
+				want = len(regexp.MustCompile(`\s{2,}`).Split(h, -1)) // the old header parse
+			}
+			if got := tb.VisibleColumns(); got != want {
+				t.Errorf("width %d offset %d: VisibleColumns %d, header %q shows %d", w, off, got, header, want)
+			}
+		}
 	}
 }

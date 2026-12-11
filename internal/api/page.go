@@ -28,6 +28,10 @@ func (e *PageShapeError) Error() string { return "invalid page response: " + e.E
 func (e *PageShapeError) Unwrap() error { return e.Err }
 
 func pageArray(raw json.RawMessage) ([]json.RawMessage, error) {
+	// JumpCloud answers an empty collection with a literal null as often as with [].
+	if bytes.Equal(bytes.TrimSpace(raw), []byte("null")) {
+		return nil, nil
+	}
 	if !isJSONArray(raw) {
 		return nil, &PageShapeError{fmt.Errorf("expected array")}
 	}

@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"regexp"
 	"strings"
 	"time"
 
@@ -744,8 +743,6 @@ func (l *ListScreen) toggleAllFields() {
 
 // --- View
 
-var gapRe = regexp.MustCompile(`\s{2,}`)
-
 func fit(s string, w int) string {
 	if w <= 0 {
 		return ""
@@ -850,19 +847,11 @@ func (l *ListScreen) fitTable() {
 	}
 }
 
-// measureCols finds how many columns the table shows (its header's cells are
-// separated by two or more spaces) so hidden ones can be reported.
+// measureCols asks the table how many columns it shows, so hidden ones can be reported.
 func (l *ListScreen) measureCols() {
 	l.fitTable()
 	l.colsDirty = false
-	l.totalCols, l.visibleCols = len(l.table.Specs), 0
-	if l.table.Width <= 0 {
-		return
-	}
-	first, _, _ := strings.Cut(ansi.Strip(l.table.View()), "\n")
-	if first = strings.TrimSpace(first); first != "" {
-		l.visibleCols = len(gapRe.Split(first, -1))
-	}
+	l.totalCols, l.visibleCols = len(l.table.Specs), l.table.VisibleColumns()
 }
 
 func (l *ListScreen) hiddenRight() int {

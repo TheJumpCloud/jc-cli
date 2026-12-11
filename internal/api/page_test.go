@@ -68,3 +68,46 @@ func TestPageV2LinksAndShape(t *testing.T) {
 		t.Fatal("cross origin accepted")
 	}
 }
+
+// A literal null results array is an empty collection, not a shape error; a
+// missing or non-array one still is.
+func TestPageNullResultsIsEmpty(t *testing.T) {
+	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/v1null":
+			fmt.Fprint(w, `{"totalCount":0,"results":null}`)
+		case "/v2null":
+			fmt.Fprint(w, `{"results": null}`)
+		case "/v2keynull":
+			fmt.Fprint(w, `{"rules":null}`)
+		case "/missing":
+			fmt.Fprint(w, `{"totalCount":0}`)
+		case "/string":
+			fmt.Fprint(w, `{"totalCount":0,"results":"x"}`)
+		}
+	}))
+	defer s.Close()
+	v1 := NewV1ClientWithKey("x")
+	v1.BaseURL = s.URL
+	p, err := v1.ListPage(context.Background(), "/v1null", ListOptions{}, "")
+	if err != nil || len(p.Rows) != 0 || !p.Complete || p.Total == nil || *p.Total != 0 {
+		t.Fatalf("v1 null: %+v %v", p, err)
+	}
+	v2 := NewV2ClientWithKey("x")
+	v2.BaseURL = s.URL
+	for _, c := range []struct {
+		path string
+		opts V2ListOptions
+	}{{"/v2null", V2ListOptions{}}, {"/v2keynull", V2ListOptions{ResponseKey: "rules"}}} {
+		p, err := v2.ListPage(context.Background(), c.path, c.opts, "", false)
+		if err != nil || len(p.Rows) != 0 || !p.Complete {
+			t.Fatalf("v2 %s: %+v %v", c.path, p, err)
+		}
+	}
+	for _, path := range []string{"/missing", "/string"} {
+		var shape *PageShapeError
+		if _, err := v1.ListPage(context.Background(), path, ListOptions{}, ""); !errors.As(err, &shape) {
+			t.Fatalf("%s accepted: %v", path, err)
+		}
+	}
+}

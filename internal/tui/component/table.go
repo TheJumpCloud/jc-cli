@@ -296,22 +296,23 @@ func cellValue(c Column, raw json.RawMessage) string {
 	}
 	return SanitizeTerminalText(jsonValueToString(raw))
 }
-func (t *Table) View() string {
-	cols := t.columns()
-	if len(cols) == 0 || t.Width <= 0 {
-		return ""
-	}
-	t.keepVisible()
-	widths := t.computeColumnWidths()
+
+// shownCol is one column the current width actually draws, and its drawn width.
+type shownCol struct{ col, width int }
+
+// layout decides which columns fit: the frozen first column, then the columns
+// from the horizontal offset on, each as wide as the room left allows. View
+// draws exactly this list, and VisibleColumns counts it.
+func (t *Table) layout(cols []Column, widths []int) (gutter int, bar bool, shown []shownCol) {
 	// Reserve a cell each for focus and marks, even when no marks exist.
-	gutter := 2
+	gutter = 2
 	if gutter > t.Width {
 		gutter = t.Width
 	}
 	avail := t.Width - gutter
-	bar := t.Height > 0 && len(t.Rows) > t.Height && avail > 1
+	bar = t.Height > 0 && len(t.Rows) > t.Height && avail > 1
 	if bar {
-		avail--
+		avail-- // scrollbar
 	}
 	indices := []int{0}
 	start := 1 + t.HorizontalOffset
@@ -327,26 +328,56 @@ func (t *Table) View() string {
 	for i := start; i < len(cols); i++ {
 		indices = append(indices, i)
 	}
-	render := func(fields map[string]json.RawMessage, header bool) string {
-		var b strings.Builder
-		remaining := avail
-		for pos, i := range indices {
-			if remaining <= 0 {
+	remaining := avail
+	for pos, i := range indices {
+		if remaining <= 0 {
+			break
+		}
+		if pos > 0 {
+			if remaining <= 2 {
 				break
 			}
+			remaining -= 2
+		}
+		w := widths[i]
+		if pos == 0 && len(indices) > 1 && remaining > 3 && w > remaining-3 {
+			w = remaining - 3
+		}
+		if w > remaining {
+			w = remaining
+		}
+		shown = append(shown, shownCol{i, w})
+		remaining -= w
+	}
+	return gutter, bar, shown
+}
+
+// VisibleColumns is how many columns the table draws at its current width and
+// horizontal offset (the frozen first column included).
+func (t *Table) VisibleColumns() int {
+	cols := t.columns()
+	if len(cols) == 0 || t.Width <= 0 {
+		return 0
+	}
+	t.keepVisible()
+	_, _, shown := t.layout(cols, t.computeColumnWidths())
+	return len(shown)
+}
+
+func (t *Table) View() string {
+	cols := t.columns()
+	if len(cols) == 0 || t.Width <= 0 {
+		return ""
+	}
+	t.keepVisible()
+	widths := t.computeColumnWidths()
+	gutter, bar, shown := t.layout(cols, widths)
+	render := func(fields map[string]json.RawMessage, header bool) string {
+		var b strings.Builder
+		for pos, sc := range shown {
+			i, w := sc.col, sc.width
 			if pos > 0 {
-				if remaining <= 2 {
-					break
-				}
 				b.WriteString("  ")
-				remaining -= 2
-			}
-			w := widths[i]
-			if pos == 0 && len(indices) > 1 && remaining > 3 && w > remaining-3 {
-				w = remaining - 3
-			}
-			if w > remaining {
-				w = remaining
 			}
 			c := cols[i]
 			var s string
@@ -385,7 +416,6 @@ func (t *Table) View() string {
 				s += strings.Repeat(" ", padding)
 			}
 			b.WriteString(s)
-			remaining -= w
 		}
 		return b.String()
 	}
