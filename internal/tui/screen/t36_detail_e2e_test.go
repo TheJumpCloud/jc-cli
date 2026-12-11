@@ -10,8 +10,15 @@ import (
 
 const t36UserID = "5f1b2c3d4e5f6a7b8c000001"
 
+// t36WritableSession classes delete-like paths destructive and create/update
+// mutating, as the real manifest does: a destructive class now needs a typed phrase.
 func t36WritableSession() *session.Session {
-	return session.New(session.Options{Profile: "ops", Lookup: func(string) (string, bool) { return "destructive", true }})
+	return session.New(session.Options{Profile: "ops", Lookup: func(p string) (string, bool) {
+		if strings.HasSuffix(p, " create") || strings.HasSuffix(p, " update") {
+			return "mutating", true
+		}
+		return "destructive", true
+	}})
 }
 
 // t36LoadedDetail mounts a loaded, deletable users detail under the real App

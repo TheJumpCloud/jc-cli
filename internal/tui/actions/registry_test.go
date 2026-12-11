@@ -142,16 +142,16 @@ func TestPreviewNeverWrites(t *testing.T) {
 	if len(r.writes()) != 0 || len(r.reqs) == 0 {
 		t.Fatalf("preview must read and never write: %v", r.reqs)
 	}
-	d := plan.ReviewDetails()
+	d := plan.Details()
 	if d.Class != "destructive" || d.Phrase != "lock 2 targets" || len(d.Targets) != 2 {
 		t.Fatalf("details %+v", d)
 	}
 	one, _ := find(t, reg.For("users", []string{id1}), "lock").Preview(context.Background())
-	if one.ReviewDetails().Phrase != "alice" {
-		t.Fatalf("single target phrase %q", one.ReviewDetails().Phrase)
+	if one.Details().Phrase != "alice" {
+		t.Fatalf("single target phrase %q", one.Details().Phrase)
 	}
 	m, _ := find(t, reg.For("users", []string{id1}), "reset-mfa").Preview(context.Background())
-	if m.ReviewDetails().Phrase != "" {
+	if m.Details().Phrase != "" {
 		t.Fatal("a mutating plan needs no typed phrase")
 	}
 }

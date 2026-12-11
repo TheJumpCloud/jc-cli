@@ -33,7 +33,11 @@ type Options struct {
 }
 
 // Session is a snapshot; callers cannot change its identity or policy.
-type Session struct{ options Options }
+type Session struct {
+	options Options
+	mu      sync.RWMutex
+	actions any // supported-action provider, see WithActions
+}
 
 func New(o Options) *Session {
 	o.Hosts.Overridden = append([]string(nil), o.Hosts.Overridden...)

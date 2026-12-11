@@ -212,7 +212,7 @@ func TestTUIActionWireMatchesCLI(t *testing.T) {
 				if w := rec.writes(); len(w) != 0 {
 					t.Fatalf("Preview sent writes: %v", w)
 				}
-				d := plan.ReviewDetails()
+				d := plan.Details()
 				if d.Class != commandClass[c.path] || (d.Class == ClassDestructive) != (d.Phrase != "") {
 					t.Fatalf("details class %q phrase %q", d.Class, d.Phrase)
 				}

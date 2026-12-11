@@ -7,6 +7,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"unicode"
 )
 
 // Plan holds a snapshot of a reviewed action. Invalidate it when its screen,
@@ -66,21 +67,46 @@ func (p *Plan) Details() Details {
 	d.Command = strings.SplitN(strings.TrimPrefix(preview.Preview, "Command: "), "\n", 2)[0]
 	d.Diff = planDiff(p.before, a.Plan, p.sensitive)
 	path := strings.Join(a.Argv, " ")
-	if path == "jc users delete" || path == "jc devices delete" || path == "jc bulk users" || path == "jc bulk devices" {
-		if len(a.Targets) == 1 && !strings.HasPrefix(path, "jc bulk ") {
-			d.Phrase = p.name
-			if d.Phrase == "" {
-				d.Phrase = a.Targets[0]
-			}
-		} else if len(a.Targets) > 0 {
+	n := len(a.Targets)
+	switch {
+	case path == "jc users delete" || path == "jc devices delete" || path == "jc bulk users" || path == "jc bulk devices":
+		if n == 1 && !strings.HasPrefix(path, "jc bulk ") {
+			d.Phrase = cleanPhrase(p.name, a.Targets[0])
+		} else if n > 0 {
 			noun := "users"
 			if path == "jc devices delete" || path == "jc bulk devices" {
 				noun = "devices"
 			}
-			d.Phrase = fmt.Sprintf("delete %d %s", len(a.Targets), noun)
+			d.Phrase = fmt.Sprintf("delete %d %s", n, noun)
 		}
+	case d.Class == "destructive" && n == 1:
+		// Every other destructive class types the exact target name (or ID).
+		d.Phrase = cleanPhrase(p.name, a.Targets[0])
+	case d.Class == "destructive" && n > 1:
+		d.Phrase = fmt.Sprintf("%s %d targets", d.Verb, n)
 	}
 	return d
+}
+
+// cleanPhrase is the text the operator types: name with control characters and
+// repeated whitespace collapsed, so what is shown is exactly what can be typed.
+// An empty result falls back to the ID, never to "no phrase".
+func cleanPhrase(name, id string) string {
+	clean := func(s string) string {
+		return strings.Join(strings.Fields(strings.Map(func(r rune) rune {
+			if unicode.IsControl(r) {
+				return ' '
+			}
+			return r
+		}, s)), " ")
+	}
+	if p := clean(name); p != "" {
+		return p
+	}
+	if p := clean(id); p != "" {
+		return p
+	}
+	return "confirm"
 }
 
 // Execute consumes authorization immediately before calling run, at most once.

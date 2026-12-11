@@ -29,20 +29,35 @@ func (v PlanView) View() string {
 		width -= 2
 		height -= 2
 	}
-	safe := func(s string) string { return ansi.Truncate(singleLine(s), width, "") }
-	targets := strings.Join(d.Targets, ", ")
-	if targets == "" {
-		targets = "unknown"
+	// Sanitize each field, then compose: an unterminated escape in one field
+	// must not swallow the trusted text beside it.
+	clip := func(s string) string { return ansi.Truncate(s, width, "") }
+	field := singleLine
+	var pinned, lines []string
+	if d.Class == "local" {
+		// A local confirmation (discard, overwrite) has no target, org or count.
+		pinned = []string{clip(field(d.Verb))}
+	} else {
+		var targets []string
+		for _, t := range d.Targets {
+			targets = append(targets, field(t))
+		}
+		joined := strings.Join(targets, ", ")
+		if joined == "" {
+			joined = "unknown"
+		}
+		pinned = []string{clip(fmt.Sprintf("Target: %s | Org: %s | Count: %d", joined, field(d.Org), len(d.Targets)))}
+		if d.Class == "destructive" && height > 2 {
+			pinned = append(pinned, clip("WARNING: Destructive action"))
+		}
+		lines = []string{fmt.Sprintf("%s (%s)", field(d.Verb), field(d.Class)), "Command: " + field(d.Command)}
+		for i, id := range d.Targets {
+			lines = append(lines, fmt.Sprintf("%s %d: %s", style.Glyphs().Selected, i+1, field(id)))
+		}
+		for _, l := range d.Diff {
+			lines = append(lines, field(l))
+		}
 	}
-	pinned := []string{safe(fmt.Sprintf("Target: %s | Org: %s | Count: %d", targets, d.Org, len(d.Targets)))}
-	if d.Class == "destructive" && height > 2 {
-		pinned = append(pinned, safe("WARNING: Destructive action"))
-	}
-	lines := []string{fmt.Sprintf("%s (%s)", d.Verb, d.Class), "Command: " + d.Command}
-	for i, id := range d.Targets {
-		lines = append(lines, fmt.Sprintf("%s %d: %s", style.Glyphs().Selected, i+1, id))
-	}
-	lines = append(lines, d.Diff...)
 	budget := height - len(pinned) - 1
 	if budget < 0 {
 		budget = 0
@@ -59,10 +74,10 @@ func (v PlanView) View() string {
 	}
 	out := append([]string{}, pinned...)
 	for _, line := range lines[offset:min(len(lines), offset+budget)] {
-		out = append(out, safe(line))
+		out = append(out, clip(line))
 	}
 	if len(out) < height {
-		out = append(out, safe(v.Decision))
+		out = append(out, clip(field(v.Decision)))
 	}
 	content := strings.Join(out, "\n")
 	if border {

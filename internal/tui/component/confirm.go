@@ -2,7 +2,6 @@ package component
 
 import (
 	"fmt"
-	"strings"
 	"unicode"
 
 	"github.com/TheJumpCloud/jc-cli/internal/tui/session"
@@ -31,8 +30,29 @@ func NewConfirm(s *session.Session, p *session.Plan, affirmative func(session.Ac
 }
 
 // NewSimpleConfirm is for local operations such as discard or overwrite only.
+// It has no target, org or count, so none is rendered.
 func NewSimpleConfirm(question string, affirmative func()) *Confirm {
-	return &Confirm{details: session.Details{Verb: question, Class: "local", Org: "local"}, simple: affirmative, active: true}
+	return &Confirm{details: session.Details{Verb: question, Class: "local"}, simple: affirmative, active: true}
+}
+
+// Phase is where a confirmation stands.
+type Phase int
+
+const (
+	PhaseDone   Phase = iota // closed: confirmed, cancelled or invalidated
+	PhaseTyping              // the typed phrase is still required; printable keys are text
+	PhaseArmed               // y confirms, n or esc cancels
+)
+
+// Phase reports the confirmation's state, so callers never read the view text.
+func (c *Confirm) Phase() Phase {
+	switch {
+	case !c.active:
+		return PhaseDone
+	case c.details.Phrase != "" && !c.matched:
+		return PhaseTyping
+	}
+	return PhaseArmed
 }
 
 func (c *Confirm) Confirming() bool          { return c.active }
@@ -63,7 +83,7 @@ func (c *Confirm) Update(msg tea.KeyMsg) {
 		c.offset++
 		return
 	}
-	if c.details.Phrase != "" && !c.matched {
+	if c.Phase() == PhaseTyping {
 		switch msg.String() {
 		case "enter":
 			c.matched = c.input == c.details.Phrase
@@ -86,8 +106,10 @@ func (c *Confirm) Update(msg tea.KeyMsg) {
 		}
 		return
 	}
-	switch strings.ToLower(msg.String()) {
-	case "n":
+	// Only a lowercase y confirms: Y is a different key elsewhere (copy CLI) and
+	// must never arm a write. N cancels in either case.
+	switch msg.String() {
+	case "n", "N":
 		c.Invalidate()
 	case "y":
 		c.active = false
@@ -104,7 +126,7 @@ func (c *Confirm) View() string {
 		return ""
 	}
 	decision := "y: confirm | n/esc: cancel"
-	if c.details.Phrase != "" && !c.matched {
+	if c.Phase() == PhaseTyping {
 		decision = fmt.Sprintf("Type %s then enter (%d characters) | esc: cancel", singleLine(c.details.Phrase), len([]rune(c.input)))
 	}
 	return (PlanView{Details: c.details, Width: c.width, Height: c.height, Offset: c.offset, Decision: decision}).View()

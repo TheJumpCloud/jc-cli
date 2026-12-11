@@ -210,7 +210,7 @@ func t36States() []t36State {
 			})
 			return detail(rw, func(d *uxDriver) { d.Key("r"); d.Settle() })(e, w, h)
 		}},
-		{"detail plain confirm", 2, func(e *uxEnv, w, h int) (*uxDriver, tui.Screen) {
+		{"detail non-user delete armed", 2, func(e *uxEnv, w, h int) (*uxDriver, tui.Screen) {
 			e.Net.On("GET", "/api/v2/iplists/ip1", uxJSON(`{"id":"ip1","name":"Office"}`))
 			e.Net.On("DELETE", "/api/v2/iplists/ip1", uxJSON(`{}`))
 			s := NewDetailScreen(uxEntry(e.t, "iplists"), "ip1", "Office")
@@ -218,6 +218,8 @@ func t36States() []t36State {
 			d.Send(tui.PushScreenMsg{Screen: s})
 			d.Settle()
 			d.Key("D")
+			d.Type("Office") // every destructive class types its target name now
+			d.Key("enter")
 			return d, s
 		}},
 		{"form", 1, func(e *uxEnv, w, h int) (*uxDriver, tui.Screen) {

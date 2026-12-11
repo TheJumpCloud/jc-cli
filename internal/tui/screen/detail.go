@@ -446,7 +446,7 @@ func (d *DetailScreen) confirmKey(msg tea.KeyMsg) tea.Cmd {
 	cmd := d.pending
 	d.pending = nil
 	// The plan closed on y without running: its authorization failed. Say so.
-	if s := strings.ToLower(msg.String()); !d.confirming && !d.ran && s == "y" {
+	if !d.confirming && !d.ran && msg.String() == "y" {
 		return d.writeBlocked(errors.New("the reviewed plan could not be authorized"))
 	}
 	return cmd
@@ -485,9 +485,9 @@ func (d *DetailScreen) runDelete(a session.Action) {
 }
 
 // typing reports that the open plan still wants the typed name (and so owns
-// every printable key). It reads the plan's own prompt; t43 tests pin the text.
+// every printable key).
 func (d *DetailScreen) typing() bool {
-	return d.confirming && d.confirm != nil && strings.Contains(d.confirm.View(), "then enter")
+	return d.confirming && d.confirm != nil && d.confirm.Phase() == component.PhaseTyping
 }
 
 func (d *DetailScreen) edit() (tea.Cmd, bool) {

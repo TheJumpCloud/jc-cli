@@ -695,12 +695,12 @@ func TestT43ModalKeysAlwaysShowThePlanOrChooser(t *testing.T) {
 	}
 }
 
-// The plan's own prompt is what typing() reads: pin the text it relies on.
-func TestT43TypingProbeMatchesConfirmText(t *testing.T) {
+// typing() follows the confirmation's phase, not its text.
+func TestT43TypingFollowsConfirmPhase(t *testing.T) {
 	d := t43Detail(t, "users", "u1", "alice", `{"username":"alice"}`, 80, 24)
 	d.SetSession(t36WritableSession())
 	d.beginDelete()
-	if !d.typing() {
+	if d.confirm.Phase() != component.PhaseTyping || !d.typing() {
 		t.Fatal("not typing at the start")
 	}
 	for _, r := range "alice" {
@@ -710,7 +710,7 @@ func TestT43TypingProbeMatchesConfirmText(t *testing.T) {
 		t.Fatal("typing must hold until enter")
 	}
 	d.confirmKey(tea.KeyMsg{Type: tea.KeyEnter})
-	if d.typing() || !d.confirming || !strings.Contains(d.View(), "y: confirm") {
+	if d.typing() || !d.confirming || d.confirm.Phase() != component.PhaseArmed {
 		t.Fatalf("matched name did not arm the plan:\n%s", d.View())
 	}
 }

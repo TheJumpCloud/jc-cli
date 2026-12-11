@@ -65,7 +65,7 @@ const (
 // plan before any write; a replayed plan is refused.
 type Action struct {
 	Name, Label, Class, Key string // Key is empty: bind no dedicated key
-	Destructive             bool   // Class == destructive: plan Details carry a typed phrase (Plan.ReviewDetails)
+	Destructive             bool   // Class == destructive: plan Details carry a typed phrase (Plan.Details)
 	// TargetKinds is non-empty when an explicit Target is required: call
 	// WithTarget before Preview.
 	TargetKinds []string
