@@ -347,26 +347,36 @@ func TestEventDetailScreen_ExplainCommandsField(t *testing.T) {
 	}
 }
 
-func TestSanitizeTerminalText(t *testing.T) {
+func TestSanitizeLines(t *testing.T) {
 	tests := []struct {
 		name  string
 		input string
 		want  string
 	}{
 		{"plain text", "hello world", "hello world"},
-		{"preserves newlines", "line1\nline2", "line1\nline2"},
+		{"keeps line structure", "line1\nline2", "line1\nline2"},
 		{"strips ANSI color", "hello \x1b[31mred\x1b[0m world", "hello red world"},
 		{"strips OSC title", "text\x1b]0;evil title\x07more", "textmore"},
 		{"strips OSC with ST", "text\x1b]0;evil\x1b\\more", "textmore"},
 		{"strips control chars", "hel\x00lo\x01wor\x02ld", "helloworld"},
-		{"preserves tabs", "col1\tcol2", "col1\tcol2"},
+		{"tab becomes spaces", "col1\tcol2", "col1    col2"},
 		{"combined attack", "\x1b[31m\x1b]0;pwned\x07\x00safe text\x1b[0m", "safe text"},
+		{"DCS and APC are removed whole", "a\x1bPevil\x1b\\b\x1b_evil\x1b\\c", "abc"},
+		{"C1 CSI is removed", "a\u009b31mb", "ab"},
+		{"bidi override is removed", "a\u202eb\u2066c", "abc"},
+		{"CR cannot overwrite", "good\rEVIL", "good\u00b7EVIL"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			got := sanitizeTerminalText(tt.input)
+			got := sanitizeLines(tt.input)
+			if tt.name == "CR cannot overwrite" {
+				if strings.ContainsRune(got, '\r') || !strings.HasPrefix(got, "good") {
+					t.Errorf("sanitizeLines(%q) = %q", tt.input, got)
+				}
+				return
+			}
 			if got != tt.want {
-				t.Errorf("sanitizeTerminalText(%q) = %q, want %q", tt.input, got, tt.want)
+				t.Errorf("sanitizeLines(%q) = %q, want %q", tt.input, got, tt.want)
 			}
 		})
 	}

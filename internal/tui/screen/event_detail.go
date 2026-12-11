@@ -4,10 +4,8 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
-	"regexp"
 	"sort"
 	"strings"
-	"unicode"
 
 	"github.com/TheJumpCloud/jc-cli/internal/ask"
 	"github.com/TheJumpCloud/jc-cli/internal/tui"
@@ -17,25 +15,19 @@ import (
 	"github.com/charmbracelet/bubbles/spinner"
 	"github.com/charmbracelet/bubbles/viewport"
 	tea "github.com/charmbracelet/bubbletea"
+	"github.com/charmbracelet/lipgloss"
 	"github.com/spf13/viper"
 )
 
-// ansiEscapeRe matches ANSI CSI and OSC escape sequences.
-var ansiEscapeRe = regexp.MustCompile(`\x1b(?:\[[0-9;]*[a-zA-Z]|\][^\x07\x1b]*(?:\x07|\x1b\\))`)
-
-// sanitizeTerminalText strips ANSI escape sequences and control characters
-// from untrusted text to prevent terminal injection.
-func sanitizeTerminalText(s string) string {
-	s = ansiEscapeRe.ReplaceAllString(s, "")
-	return strings.Map(func(r rune) rune {
-		if r == '\n' || r == '\t' {
-			return r
-		}
-		if unicode.IsControl(r) {
-			return -1 // drop
-		}
-		return r
-	}, s)
+// sanitizeLines makes multi-line untrusted text (an AI explanation) safe while
+// keeping its line structure: each line goes through safe, so no escape
+// sequence, C1 or bidi control survives, and tabs become spaces.
+func sanitizeLines(s string) string {
+	lines := strings.Split(s, "\n")
+	for i, l := range lines {
+		lines[i] = safe(l)
+	}
+	return strings.Join(lines, "\n")
 }
 
 // newAskClientFunc creates an ask.Client from config. Overridable in tests.
@@ -93,7 +85,7 @@ func NewEventDetailScreen(data json.RawMessage) *EventDetailScreen {
 }
 
 func (e *EventDetailScreen) Title() string {
-	return component.ExtractName(e.data, "event_type")
+	return safe(component.ExtractName(e.data, "event_type"))
 }
 
 func (e *EventDetailScreen) Init() tea.Cmd { return nil }
@@ -120,9 +112,9 @@ func (e *EventDetailScreen) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		e.explaining = false
 		if msg.Err != nil {
-			e.explainErr = msg.Err.Error()
+			e.explainErr = safe(msg.Err.Error())
 		} else {
-			e.explanation = sanitizeTerminalText(msg.Explanation)
+			e.explanation = sanitizeLines(msg.Explanation)
 		}
 		if e.ready {
 			e.viewport.SetContent(e.renderContent())
@@ -163,7 +155,7 @@ func (e *EventDetailScreen) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 func (e *EventDetailScreen) copyJSON() tui.FlashMsg {
 	raw, err := json.MarshalIndent(json.RawMessage(e.data), "", "  ")
 	if err != nil {
-		return tui.FlashMsg{Text: "Copy error: " + err.Error(), Severity: component.Error}
+		return tui.FlashMsg{Text: "Copy error: " + safe(err.Error()), Severity: component.Error}
 	}
 	return CopyToClipboard(string(raw)).Flash("Copied event JSON")
 }
@@ -253,15 +245,15 @@ func (e *EventDetailScreen) handleExportKey(msg tea.KeyMsg) tea.Cmd {
 	case "j":
 		flash, err := exportSingleToClipboard(e.data)
 		if err != nil {
-			return func() tea.Msg { return tui.FlashMsg{Text: "Export error: " + err.Error()} }
+			return flashCmd("Export error: "+safe(err.Error()), component.Error)
 		}
-		return func() tea.Msg { return tui.FlashMsg{Text: flash} }
+		return flashCmd(safe(flash), component.Info)
 	case "J":
 		flash, err := exportSingleToFile(e.data, "event", "json")
 		if err != nil {
-			return func() tea.Msg { return tui.FlashMsg{Text: "Export error: " + err.Error()} }
+			return flashCmd("Export error: "+safe(err.Error()), component.Error)
 		}
-		return func() tea.Msg { return tui.FlashMsg{Text: flash} }
+		return flashCmd(safe(flash), component.Info)
 	}
 	return nil
 }
@@ -290,7 +282,7 @@ func (e *EventDetailScreen) renderContent() string {
 		sb.WriteString("\n")
 		sb.WriteString(style.SectionHeader.Render("AI Explanation"))
 		sb.WriteString("\n")
-		sb.WriteString(style.Error.Width(wrapWidth).Render("Error: " + e.explainErr))
+		sb.WriteString(style.Error.Width(wrapWidth).Render("Error: " + safe(e.explainErr)))
 		sb.WriteString("\n")
 	} else if e.explanation != "" {
 		sb.WriteString("\n")
@@ -318,14 +310,13 @@ func (e *EventDetailScreen) renderFields() string {
 	var sb strings.Builder
 	maxKeyLen := 0
 	for _, k := range fieldNames {
-		if len(k) > maxKeyLen {
-			maxKeyLen = len(k)
-		}
+		maxKeyLen = max(maxKeyLen, lipgloss.Width(safe(k)))
 	}
 
 	for _, k := range fieldNames {
 		v := obj[k]
-		keyStr := style.FieldKey.Render(fmt.Sprintf("%-*s", maxKeyLen, k))
+		sk := safe(k)
+		keyStr := style.FieldKey.Render(sk + strings.Repeat(" ", maxKeyLen-lipgloss.Width(sk)))
 		val := formatDetailValue(v)
 		sb.WriteString(keyStr + "  " + style.FieldValue.Render(val) + "\n")
 	}
@@ -337,8 +328,8 @@ func (e *EventDetailScreen) View() string {
 	var sb strings.Builder
 
 	// Title header.
-	eventType := component.ExtractName(e.data, "event_type")
-	timestamp := component.ExtractName(e.data, "timestamp")
+	eventType := safe(component.ExtractName(e.data, "event_type"))
+	timestamp := safe(component.ExtractName(e.data, "timestamp"))
 	title := "Event Detail"
 	if eventType != "" {
 		title = eventType

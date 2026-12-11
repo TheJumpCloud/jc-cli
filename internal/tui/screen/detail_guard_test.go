@@ -67,7 +67,7 @@ func TestDetailDeleteRequiresSessionAndTypedName(t *testing.T) {
 	d.SetSession(session.New(session.Options{Profile: "test", Lookup: func(string) (string, bool) { return "destructive", true }}))
 	d.Update(key("D"))
 	d.Update(key("y"))
-	if d.deleteTyped || !d.confirming {
+	if !d.typing() || !d.confirming {
 		t.Fatal("naked y confirmed delete")
 	}
 	d.Update(tea.KeyMsg{Type: tea.KeyEsc})
@@ -78,7 +78,7 @@ func TestDetailDeleteRequiresSessionAndTypedName(t *testing.T) {
 	d.Update(key("D"))
 	d.Update(key("alice"))
 	d.Update(tea.KeyMsg{Type: tea.KeyEnter})
-	if !d.deleteTyped {
+	if d.typing() {
 		t.Fatal("matching name not accepted")
 	}
 }
