@@ -14,7 +14,19 @@ import (
 	"github.com/TheJumpCloud/jc-cli/internal/output"
 	"github.com/TheJumpCloud/jc-cli/internal/plan"
 	"github.com/TheJumpCloud/jc-cli/internal/resolve"
+	"github.com/TheJumpCloud/jc-cli/internal/tui/actions"
 )
+
+// Wire builders shared with the TUI action adapters (see tui_actions.go).
+
+func deviceDeleteRequest(id string) actions.Request {
+	return actions.Request{API: actions.V1, Call: actions.Delete, Path: "/systems/" + id}
+}
+
+// deviceMDMRequest queues an MDM command: "lock", "restart" or "erase".
+func deviceMDMRequest(id, action string) actions.Request {
+	return actions.Request{API: actions.V1, Call: actions.Post, Path: "/systems/" + id + "/command/builtin/" + action}
+}
 
 // resolveDevice resolves a hostname or ID to a JumpCloud device (system) ID.
 func resolveDevice(ctx context.Context, client *api.V1Client, identifier string) (string, error) {
@@ -244,7 +256,7 @@ func runDevicesDelete(cmd *cobra.Command, identifier string) error {
 		}
 	}
 
-	_, err = client.Delete(cmd.Context(), "/systems/"+id)
+	_, err = deviceDeleteRequest(id).DoV1(cmd.Context(), client)
 	if err != nil {
 		return err
 	}
@@ -523,7 +535,7 @@ func runDevicesMDMCommand(cmd *cobra.Command, identifier string, action string) 
 		}
 	}
 
-	_, err = client.Post(cmd.Context(), "/systems/"+id+"/command/builtin/"+action, nil)
+	_, err = deviceMDMRequest(id, action).DoV1(cmd.Context(), client)
 	if err != nil {
 		return err
 	}

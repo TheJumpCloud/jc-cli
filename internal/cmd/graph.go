@@ -14,6 +14,7 @@ import (
 	"github.com/TheJumpCloud/jc-cli/internal/output"
 	"github.com/TheJumpCloud/jc-cli/internal/plan"
 	"github.com/TheJumpCloud/jc-cli/internal/resolve"
+	"github.com/TheJumpCloud/jc-cli/internal/tui/actions"
 )
 
 // graphDefaultFields is the default field subset shown for graph association output.
@@ -34,6 +35,11 @@ type graphSourceConfig struct {
 	endpointPrefix string
 	// resolveFunc resolves a name-or-id to a JumpCloud ID.
 	resolveFunc func(ctx context.Context, identifier string) (string, error)
+}
+
+// graphManageRequest is the bind (op "add") / unbind (op "remove") request, shared with the TUI.
+func graphManageRequest(sourceType, sourceID, op, targetType, targetID string) actions.Request {
+	return actions.Request{API: actions.V2, Call: actions.Create, Path: graph.ManagePath(sourceType, sourceID), Body: graph.ManageBody(op, targetType, targetID)}
 }
 
 func newGraphCmd() *cobra.Command {
@@ -408,9 +414,7 @@ func runGraphManage(cmd *cobra.Command, from, to, op string) error {
 	if err != nil {
 		return err
 	}
-	endpoint := graph.ManagePath(sourceType, sourceID)
-	body := graph.ManageBody(op, targetType, targetID)
-	_, err = v2Client.Create(ctx, endpoint, body)
+	_, err = graphManageRequest(sourceType, sourceID, op, targetType, targetID).DoV2(ctx, v2Client)
 	if err != nil {
 		return err
 	}

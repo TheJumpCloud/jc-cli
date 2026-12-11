@@ -13,12 +13,20 @@ import (
 	"github.com/TheJumpCloud/jc-cli/internal/filter"
 	"github.com/TheJumpCloud/jc-cli/internal/output"
 	"github.com/TheJumpCloud/jc-cli/internal/resolve"
+	"github.com/TheJumpCloud/jc-cli/internal/tui/actions"
 )
 
 // commandDefaultFields is the default field subset shown for command list/table output.
 // shell is included so Windows commands surface their PowerShell/cmd choice
 // (an empty shell means the command won't run — KLA-484).
 var commandDefaultFields = []string{"name", "commandType", "shell", "command", "schedule", "scheduleRepeatType"}
+
+// commandRunRequest builds the trigger request. The command id MUST go under
+// "_id" — /runcommand 400s with "command id is required" for any other field
+// name (verified live, KLA-484). Shared with the TUI action adapters.
+func commandRunRequest(commandID string, systemIDs, systemGroupIDs []string) actions.Request {
+	return actions.Request{API: actions.V1, Call: actions.Post, Path: "/runcommand", Body: command.RunBody(commandID, systemIDs, systemGroupIDs)}
+}
 
 // resolveCommand resolves a command name or ID to a JumpCloud command ID.
 func resolveCommand(ctx context.Context, client *api.V1Client, identifier string) (string, error) {
@@ -523,9 +531,7 @@ func runCommandsRun(cmd *cobra.Command, commandIdentifier, onTarget string) erro
 	// Build the trigger request body. The command id MUST go under "_id"
 	// — /runcommand 400s with "command id is required" for any other
 	// field name (verified live, KLA-484).
-	body := command.RunBody(commandID, systemIDs, systemGroupIDs)
-
-	_, err = v1Client.Post(ctx, "/runcommand", body)
+	_, err = commandRunRequest(commandID, systemIDs, systemGroupIDs).DoV1(ctx, v1Client)
 	if err != nil {
 		return err
 	}
