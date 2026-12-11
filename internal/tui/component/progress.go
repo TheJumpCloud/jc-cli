@@ -44,7 +44,7 @@ func (p ProgressRing) View() string {
 	if p.Focused {
 		focusMarker = style.Glyphs().Focus + " "
 	}
-	sb.WriteString(titleStyle.Render(focusMarker + p.Title))
+	sb.WriteString(titleStyle.Render(focusMarker + SanitizeTerminalText(p.Title)))
 	sb.WriteString("\n")
 
 	// Percentage line

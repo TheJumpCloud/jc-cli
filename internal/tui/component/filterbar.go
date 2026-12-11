@@ -134,11 +134,11 @@ func (f *FilterBar) View() string {
 	if len(f.filters) > 0 || f.search != "" {
 		var chips []string
 		for _, expr := range f.filters {
-			chip := style.FilterChip.Render(expr.Field + ":" + expr.Operator + ":" + expr.Value)
+			chip := style.FilterChip.Render(SanitizeTerminalText(expr.Field + ":" + expr.Operator + ":" + expr.Value))
 			chips = append(chips, chip)
 		}
 		if f.search != "" {
-			chip := style.FilterChip.Render("~" + f.search)
+			chip := style.FilterChip.Render("~" + SanitizeTerminalText(f.search))
 			chips = append(chips, chip)
 		}
 		sb.WriteString(strings.Join(chips, " "))
@@ -150,7 +150,7 @@ func (f *FilterBar) View() string {
 		sb.WriteString(style.FilterInput.Render(f.input.View()))
 		if f.err != "" {
 			sb.WriteString("\n")
-			sb.WriteString(style.Error.Render(f.err))
+			sb.WriteString(style.Error.Render(SanitizeTerminalText(f.err)))
 		}
 	}
 
