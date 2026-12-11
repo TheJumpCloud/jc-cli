@@ -184,6 +184,42 @@ func t36States() []t36State {
 			return detail(rw, nil)(e, w, h)
 		}},
 		{"detail read_only", 5, detail(ro, nil)},
+		{"detail all fields", 8, detail(rw, func(d *uxDriver) { d.Key("a") })},
+		{"detail long scrolled", 8, func(e *uxEnv, w, h int) (*uxDriver, tui.Screen) {
+			s := NewDetailScreen(users(e), uxLongUserID, "longuser")
+			d := t36Mount(e, NewHomeScreen(tui.BuildRegistry()), w, h, rw())
+			d.Send(tui.PushScreenMsg{Screen: s})
+			d.Settle()
+			d.Key("j", "j", "j")
+			return d, s
+		}},
+		{"detail associations empty", 5, func(e *uxEnv, w, h int) (*uxDriver, tui.Screen) {
+			e.Net.On("GET", "/api/v2/users/"+t36UserID+"/memberof", uxArray(nil))
+			return detail(rw, func(d *uxDriver) { d.Key("tab"); d.Settle() })(e, w, h)
+		}},
+		{"detail refresh failed", 6, func(e *uxEnv, w, h int) (*uxDriver, tui.Screen) {
+			// Routes registered first win across the probe's repeated builds, so the
+			// counter is package-level and reset per build.
+			t43DetailGETs = 0
+			e.Net.On("GET", "/api/systemusers/"+t36UserID, func(r *http.Request, b []byte) (int, string) {
+				t43DetailGETs++
+				if t43DetailGETs > 1 {
+					return http.StatusInternalServerError, `{"message":"boom"}`
+				}
+				return http.StatusOK, string(uxUsers(1)[0])
+			})
+			return detail(rw, func(d *uxDriver) { d.Key("r"); d.Settle() })(e, w, h)
+		}},
+		{"detail plain confirm", 2, func(e *uxEnv, w, h int) (*uxDriver, tui.Screen) {
+			e.Net.On("GET", "/api/v2/iplists/ip1", uxJSON(`{"id":"ip1","name":"Office"}`))
+			e.Net.On("DELETE", "/api/v2/iplists/ip1", uxJSON(`{}`))
+			s := NewDetailScreen(uxEntry(e.t, "iplists"), "ip1", "Office")
+			d := t36Mount(e, NewHomeScreen(tui.BuildRegistry()), w, h, rw())
+			d.Send(tui.PushScreenMsg{Screen: s})
+			d.Settle()
+			d.Key("D")
+			return d, s
+		}},
 		{"form", 1, func(e *uxEnv, w, h int) (*uxDriver, tui.Screen) {
 			l := NewListScreen(users(e))
 			d := t36Mount(e, NewHomeScreen(tui.BuildRegistry()), w, h, rw())
@@ -215,6 +251,9 @@ func t36States() []t36State {
 		}},
 	}
 }
+
+// t43DetailGETs counts reads of the user the "detail refresh failed" state loads.
+var t43DetailGETs int
 
 // Every key a real screen state advertises, at 80x24, must do something.
 func TestUXT36EveryAdvertisedKeyReacts(t *testing.T) {
