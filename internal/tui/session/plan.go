@@ -7,7 +7,8 @@ import (
 	"sort"
 	"strings"
 	"sync"
-	"unicode"
+
+	"github.com/TheJumpCloud/jc-cli/internal/tui/safetext"
 )
 
 // Plan holds a snapshot of a reviewed action. Invalidate it when its screen,
@@ -88,18 +89,12 @@ func (p *Plan) Details() Details {
 	return d
 }
 
-// cleanPhrase is the text the operator types: name with control characters and
-// repeated whitespace collapsed, so what is shown is exactly what can be typed.
-// An empty result falls back to the ID, never to "no phrase".
+// cleanPhrase is the text the operator types: the name sanitized exactly as the
+// confirm view sanitizes it (safetext) with whitespace collapsed, so what is
+// shown is exactly what can be typed. An empty result falls back to the ID,
+// never to "no phrase".
 func cleanPhrase(name, id string) string {
-	clean := func(s string) string {
-		return strings.Join(strings.Fields(strings.Map(func(r rune) rune {
-			if unicode.IsControl(r) {
-				return ' '
-			}
-			return r
-		}, s)), " ")
-	}
+	clean := func(s string) string { return strings.Join(strings.Fields(safetext.Text(s)), " ") }
 	if p := clean(name); p != "" {
 		return p
 	}

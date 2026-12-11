@@ -38,6 +38,11 @@ var attacks = map[string]string{
 	"rlo":              "a\u202eb",
 	"lri":              "a\u2066b\u2069",
 	"lrm":              "a\u200eb",
+	"zwsp":             "a\u200bb",
+	"bom":              "a\ufeffb",
+	"word-joiner":      "a\u2060b",
+	"invisible-ops":    "a\u2061\u2062\u2063\u2064b",
+	"mongolian-vs":     "a\u180eb",
 	"alm":              "a\u061cb",
 	"del":              "a\x7fb",
 	"bel":              "a\x07b",
@@ -52,19 +57,21 @@ var attacks = map[string]string{
 
 // keeps must come out unchanged.
 var keeps = map[string]string{
-	"zwj-family": "👨‍👩‍👧‍👦",
-	"flags":      "🇯🇵🇺🇸🇩🇪",
-	"variation":  "❤\ufe0f ☺\ufe0e 1\ufe0f\u20e3",
-	"cjk":        "李小龍 こんにちは 한국어",
-	"combining":  "e\u0301 a\u0308 n\u0303",
-	"plain":      "hello world",
-	"empty":      "",
+	"zwnj-script": "می\u200cخواهم",
+	"zwj-family":  "👨‍👩‍👧‍👦",
+	"flags":       "🇯🇵🇺🇸🇩🇪",
+	"variation":   "❤\ufe0f ☺\ufe0e 1\ufe0f\u20e3",
+	"cjk":         "李小龍 こんにちは 한국어",
+	"combining":   "e\u0301 a\u0308 n\u0303",
+	"plain":       "hello world",
+	"empty":       "",
 }
 
 func unsafeRune(r rune) bool {
 	return r < 0x20 || r == 0x7f || r >= 0x80 && r <= 0x9f ||
 		r >= 0x202a && r <= 0x202e || r >= 0x2066 && r <= 0x2069 ||
-		r == 0x200e || r == 0x200f || r == 0x061c || r == 0x2028 || r == 0x2029
+		r == 0x200e || r == 0x200f || r == 0x061c || r == 0x2028 || r == 0x2029 ||
+		r == 0x200b || r >= 0x2060 && r <= 0x2064 || r == 0x180e || r == 0xfeff
 }
 
 func assertNoControls(t *testing.T, label, s string) {
@@ -101,18 +108,19 @@ func TestSanitizeTerminalText_Attacks(t *testing.T) {
 func TestSanitizeTerminalText_Exact(t *testing.T) {
 	glyph := lineBreakGlyph()
 	for in, want := range map[string]string{
-		"a\x1b]52;c;QUJD\x07b":   "ab",
-		"a\x1b]52;c;QUJD\x1b\\b": "ab",
-		"a\x1b[2Jb":              "ab",
-		"a\u009b2Jb":             "ab",
-		"visible\x1b]0;no end":   "visible",
-		"a\r\nb":                 "a" + glyph + "b",
-		"a\rb":                   "a" + glyph + "b",
-		"a\u2028b":               "a" + glyph + "b",
-		"a\u202eb\u200e\u061c":   "ab",
-		"a\x7fb":                 "ab",
-		"a\tb":                   "a    b",
-		"a\xffb":                 "a\ufffdb",
+		"a\x1b]52;c;QUJD\x07b":                 "ab",
+		"a\x1b]52;c;QUJD\x1b\\b":               "ab",
+		"a\x1b[2Jb":                            "ab",
+		"a\u009b2Jb":                           "ab",
+		"visible\x1b]0;no end":                 "visible",
+		"a\r\nb":                               "a" + glyph + "b",
+		"a\rb":                                 "a" + glyph + "b",
+		"a\u2028b":                             "a" + glyph + "b",
+		"a\u202eb\u200e\u061c":                 "ab",
+		"a\u200bb\ufeffc\u2060d\u2064e\u180ef": "abcdef",
+		"a\x7fb":                               "ab",
+		"a\tb":                                 "a    b",
+		"a\xffb":                               "a\ufffdb",
 	} {
 		if got := SanitizeTerminalText(in); got != want {
 			t.Errorf("%q: got %q want %q", in, got, want)
@@ -148,6 +156,7 @@ func FuzzSanitizeTerminalText(f *testing.F) {
 	f.Add("\x1b[")
 	f.Add("\x1b]")
 	f.Add("\xc2")
+	f.Add("\u200b\ufeff\u2060\u180e")
 	f.Add("\xc2\x9b")
 	f.Add("\x1b\x1b\x1b]52;;\x07\x1b")
 	f.Fuzz(func(t *testing.T, s string) {
