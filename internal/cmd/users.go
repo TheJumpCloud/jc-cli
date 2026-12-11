@@ -17,6 +17,7 @@ import (
 	"github.com/TheJumpCloud/jc-cli/internal/output"
 	"github.com/TheJumpCloud/jc-cli/internal/plan"
 	"github.com/TheJumpCloud/jc-cli/internal/resolve"
+	"github.com/TheJumpCloud/jc-cli/internal/tui/actions"
 	"github.com/TheJumpCloud/jc-cli/internal/usergroups"
 )
 
@@ -36,6 +37,21 @@ func getConfirmReader() *bufio.Reader {
 		return confirmReader
 	}
 	return bufio.NewReader(os.Stdin)
+}
+
+// Wire builders shared with the TUI action adapters (see tui_actions.go).
+
+func userLockRequest(id string, lock bool) actions.Request {
+	return actions.Request{API: actions.V1, Call: actions.Update, Path: "/systemusers/" + id, Body: map[string]any{"account_locked": lock}}
+}
+
+// userActionRequest is a body-less user action endpoint: "resetmfa" or "expire".
+func userActionRequest(id, endpoint string) actions.Request {
+	return actions.Request{API: actions.V1, Call: actions.Post, Path: "/systemusers/" + id + "/" + endpoint}
+}
+
+func userDeleteRequest(id string) actions.Request {
+	return actions.Request{API: actions.V1, Call: actions.Delete, Path: "/systemusers/" + id}
 }
 
 // resolveUser resolves a username or ID to a JumpCloud user ID.
@@ -540,7 +556,7 @@ func runUsersDelete(cmd *cobra.Command, identifier string) error {
 		}
 	}
 
-	_, err = client.Delete(cmd.Context(), "/systemusers/"+id)
+	_, err = userDeleteRequest(id).DoV1(cmd.Context(), client)
 	if err != nil {
 		return err
 	}
@@ -621,10 +637,7 @@ func runUsersLockUnlock(cmd *cobra.Command, identifier string, lock bool) error 
 		return renderPlan(cmd, p)
 	}
 
-	body := map[string]any{
-		"account_locked": lock,
-	}
-	_, err = client.Update(cmd.Context(), "/systemusers/"+id, body)
+	_, err = userLockRequest(id, lock).DoV1(cmd.Context(), client)
 	if err != nil {
 		return err
 	}
@@ -677,7 +690,7 @@ func runUsersResetMFA(cmd *cobra.Command, identifier string) error {
 		return fmt.Errorf("parsing user data: %w", err)
 	}
 
-	_, err = client.Post(cmd.Context(), "/systemusers/"+id+"/resetmfa", nil)
+	_, err = userActionRequest(id, "resetmfa").DoV1(cmd.Context(), client)
 	if err != nil {
 		return err
 	}
@@ -723,7 +736,7 @@ func runUsersResetPassword(cmd *cobra.Command, identifier string) error {
 		return fmt.Errorf("parsing user data: %w", err)
 	}
 
-	_, err = client.Post(cmd.Context(), "/systemusers/"+id+"/expire", nil)
+	_, err = userActionRequest(id, "expire").DoV1(cmd.Context(), client)
 	if err != nil {
 		return err
 	}

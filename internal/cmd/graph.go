@@ -10,36 +10,23 @@ import (
 	"github.com/spf13/viper"
 
 	"github.com/TheJumpCloud/jc-cli/internal/api"
+	"github.com/TheJumpCloud/jc-cli/internal/graph"
 	"github.com/TheJumpCloud/jc-cli/internal/output"
 	"github.com/TheJumpCloud/jc-cli/internal/plan"
 	"github.com/TheJumpCloud/jc-cli/internal/resolve"
+	"github.com/TheJumpCloud/jc-cli/internal/tui/actions"
 )
 
 // graphDefaultFields is the default field subset shown for graph association output.
 // Associations are flattened from {"to":{"type":..,"id":..}} to {"type":..,"id":..}.
 var graphDefaultFields = []string{"type", "id"}
 
-// validSourceTypes lists the resource types that can be used as --from sources.
-var validSourceTypes = []string{
-	"user", "device", "user_group", "device_group", "application",
-}
-
-// validTargetsBySource maps each source type to its allowed --to target types.
-// Discovered via live JumpCloud V2 API probing — invalid combos return HTTP 400.
-var validTargetsBySource = map[string][]string{
-	"user":         {"active_directory", "application", "g_suite", "idp_routing_policy", "ldap_server", "office_365", "password_manager_item", "radius_server", "system", "system_group"},
-	"device":       {"command", "policy", "policy_group", "user", "user_group"},
-	"user_group":   {"active_directory", "application", "g_suite", "idp_routing_policy", "ldap_server", "office_365", "password_manager_item", "radius_server", "system", "system_group"},
-	"device_group": {"command", "policy", "policy_group", "user", "user_group"},
-	"application":  {"user", "user_group"},
-}
-
-// targetToAPIParam maps user-friendly target aliases to the actual V2 API parameter values.
-// Targets not in this map pass through unchanged.
-var targetToAPIParam = map[string]string{
-	"device":       "system",
-	"device_group": "system_group",
-}
+// Graph validity tables and wire shapes live in internal/graph, shared with the TUI.
+var (
+	validSourceTypes     = graph.SourceTypes
+	validTargetsBySource = graph.TargetsBySource
+	targetToAPIParam     = graph.TargetAlias
+)
 
 // resourceTypeConfig maps user-friendly source type names to V2 API endpoint prefixes
 // and the resolution function needed to resolve names to IDs.
@@ -48,6 +35,11 @@ type graphSourceConfig struct {
 	endpointPrefix string
 	// resolveFunc resolves a name-or-id to a JumpCloud ID.
 	resolveFunc func(ctx context.Context, identifier string) (string, error)
+}
+
+// graphManageRequest is the bind (op "add") / unbind (op "remove") request, shared with the TUI.
+func graphManageRequest(sourceType, sourceID, op, targetType, targetID string) actions.Request {
+	return actions.Request{API: actions.V2, Call: actions.Create, Path: graph.ManagePath(sourceType, sourceID), Body: graph.ManageBody(op, targetType, targetID)}
 }
 
 func newGraphCmd() *cobra.Command {
@@ -240,7 +232,7 @@ func getSourceConfig(sourceType string) (*graphSourceConfig, error) {
 	switch sourceType {
 	case "user":
 		return &graphSourceConfig{
-			endpointPrefix: "/users",
+			endpointPrefix: mustPrefix("user"),
 			resolveFunc: func(ctx context.Context, identifier string) (string, error) {
 				client, err := newV1Client()
 				if err != nil {
@@ -251,7 +243,7 @@ func getSourceConfig(sourceType string) (*graphSourceConfig, error) {
 		}, nil
 	case "device":
 		return &graphSourceConfig{
-			endpointPrefix: "/systems",
+			endpointPrefix: mustPrefix("device"),
 			resolveFunc: func(ctx context.Context, identifier string) (string, error) {
 				client, err := newV1Client()
 				if err != nil {
@@ -262,7 +254,7 @@ func getSourceConfig(sourceType string) (*graphSourceConfig, error) {
 		}, nil
 	case "user_group":
 		return &graphSourceConfig{
-			endpointPrefix: "/usergroups",
+			endpointPrefix: mustPrefix("user_group"),
 			resolveFunc: func(ctx context.Context, identifier string) (string, error) {
 				client, err := newV2Client()
 				if err != nil {
@@ -273,7 +265,7 @@ func getSourceConfig(sourceType string) (*graphSourceConfig, error) {
 		}, nil
 	case "device_group":
 		return &graphSourceConfig{
-			endpointPrefix: "/systemgroups",
+			endpointPrefix: mustPrefix("device_group"),
 			resolveFunc: func(ctx context.Context, identifier string) (string, error) {
 				client, err := newV2Client()
 				if err != nil {
@@ -284,7 +276,7 @@ func getSourceConfig(sourceType string) (*graphSourceConfig, error) {
 		}, nil
 	case "application":
 		return &graphSourceConfig{
-			endpointPrefix: "/applications",
+			endpointPrefix: mustPrefix("application"),
 			resolveFunc: func(ctx context.Context, identifier string) (string, error) {
 				client, err := newV1Client()
 				if err != nil {
@@ -300,55 +292,17 @@ func getSourceConfig(sourceType string) (*graphSourceConfig, error) {
 }
 
 // isValidSourceType checks if the given type is a valid graph source type.
-func isValidSourceType(t string) bool {
-	for _, v := range validSourceTypes {
-		if t == v {
-			return true
-		}
-	}
-	return false
-}
+func isValidSourceType(t string) bool { return graph.IsValidSource(t) }
 
 // isValidTargetType checks if the given target type is valid for the specified source type.
 // User-friendly aliases (device→system, device_group→system_group) are resolved before lookup.
-func isValidTargetType(sourceType, t string) bool {
-	// Map user-friendly target aliases to API names for validation.
-	target := t
-	if mapped, ok := targetToAPIParam[t]; ok {
-		target = mapped
-	}
-	targets, ok := validTargetsBySource[sourceType]
-	if !ok {
-		return false
-	}
-	for _, v := range targets {
-		if target == v {
-			return true
-		}
-	}
-	return false
-}
+func isValidTargetType(sourceType, t string) bool { return graph.IsValidTarget(sourceType, t) }
+
+func mustPrefix(source string) string { p, _ := graph.Prefix(source); return p }
 
 // validTargetsForSource returns the display list of valid target types for a source,
 // including user-friendly aliases where applicable.
-func validTargetsForSource(sourceType string) []string {
-	targets, ok := validTargetsBySource[sourceType]
-	if !ok {
-		return nil
-	}
-	result := make([]string, len(targets))
-	copy(result, targets)
-	// Add user-friendly aliases for API names that have them.
-	for alias, apiName := range targetToAPIParam {
-		for _, t := range targets {
-			if t == apiName {
-				result = append(result, alias)
-				break
-			}
-		}
-	}
-	return result
-}
+func validTargetsForSource(sourceType string) []string { return graph.TargetsFor(sourceType) }
 
 // parseTargetFlag splits a "type:identifier" string for the --to flag in bind/unbind.
 // Unlike parseFromFlag, it doesn't validate against validSourceTypes because target
@@ -393,8 +347,7 @@ func runGraphManage(cmd *cobra.Command, from, to, op string) error {
 
 	// Validate source→target type combo.
 	if !isValidTargetType(sourceType, targetType) {
-		return fmt.Errorf("invalid target type %q for source %q. Valid targets for %s: %s",
-			targetType, sourceType, sourceType, strings.Join(validTargetsBySource[sourceType], ", "))
+		return graph.ErrInvalidTarget(sourceType, targetType)
 	}
 
 	// Map target type aliases.
@@ -461,13 +414,7 @@ func runGraphManage(cmd *cobra.Command, from, to, op string) error {
 	if err != nil {
 		return err
 	}
-	endpoint := sourceCfg.endpointPrefix + "/" + sourceID + "/associations"
-	body := map[string]any{
-		"op":   op,
-		"type": apiTarget,
-		"id":   targetID,
-	}
-	_, err = v2Client.Create(ctx, endpoint, body)
+	_, err = graphManageRequest(sourceType, sourceID, op, targetType, targetID).DoV2(ctx, v2Client)
 	if err != nil {
 		return err
 	}

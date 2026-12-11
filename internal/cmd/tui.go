@@ -21,6 +21,8 @@ func newTUICmd() *cobra.Command {
 			_ = lipgloss.ColorProfile()
 			_ = lipgloss.HasDarkBackground()
 			session := newTUISession()
+			// Supported writes for the detail screens; without this no action is offered.
+			installTUIActions(session)
 			entries := tui.BuildRegistry()
 			home := screen.NewHomeScreen(entries)
 			app := tui.NewApp(home, session)
