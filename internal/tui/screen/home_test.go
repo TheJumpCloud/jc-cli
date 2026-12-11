@@ -5,28 +5,32 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/TheJumpCloud/jc-cli/internal/config"
 	"github.com/TheJumpCloud/jc-cli/internal/schema"
 	"github.com/TheJumpCloud/jc-cli/internal/tui"
+	"github.com/TheJumpCloud/jc-cli/internal/tui/style"
 	tea "github.com/charmbracelet/bubbletea"
 )
 
-// overrideBookmarks replaces the bookmark loader/saver for testing.
-// Returns the saved keys slice (populated by the saver).
+// overrideBookmarks fakes pin storage with resource pins for the given keys.
+// It returns the keys most recently saved through the bookmark saver.
 func overrideBookmarks(t *testing.T, initial []string) *[]string {
 	t.Helper()
-	origLoader := bookmarkLoader
-	origSaver := bookmarkSaver
-	t.Cleanup(func() {
-		bookmarkLoader = origLoader
-		bookmarkSaver = origSaver
-	})
-
-	bookmarkLoader = func() []string { return initial }
+	store := append([]string(nil), initial...)
 	var saved []string
-	bookmarkSaver = func(keys []string) error {
+	uxSwap(t, &bookmarkLoader, func() []string { return store })
+	uxSwap(t, &pinLoader, func(config.PinScope) ([]config.Pin, error) {
+		var pins []config.Pin
+		for _, k := range store {
+			pins = append(pins, config.ResourcePin(k))
+		}
+		return pins, nil
+	})
+	uxSwap(t, &bookmarkSaver, func(keys []string) error {
 		saved = append(saved[:0], keys...)
+		store = append([]string(nil), keys...)
 		return nil
-	}
+	})
 	return &saved
 }
 
@@ -65,7 +69,7 @@ func TestHomeScreen_Title(t *testing.T) {
 
 func TestHomeScreen_ViewShowsResources(t *testing.T) {
 	h := NewHomeScreen(testEntries())
-	h.Update(tea.WindowSizeMsg{Width: 80, Height: 40})
+	h.Update(tea.WindowSizeMsg{Width: 70, Height: 40})
 
 	view := h.View()
 	if !strings.Contains(view, "Users") {
@@ -81,7 +85,7 @@ func TestHomeScreen_ViewShowsResources(t *testing.T) {
 
 func TestHomeScreen_ViewShowsCategories(t *testing.T) {
 	h := NewHomeScreen(testEntries())
-	h.Update(tea.WindowSizeMsg{Width: 80, Height: 40})
+	h.Update(tea.WindowSizeMsg{Width: 70, Height: 40})
 
 	view := h.View()
 	if !strings.Contains(view, "User Management") {
@@ -91,7 +95,7 @@ func TestHomeScreen_ViewShowsCategories(t *testing.T) {
 
 func TestHomeScreen_ViewShowsTitle(t *testing.T) {
 	h := NewHomeScreen(testEntries())
-	h.Update(tea.WindowSizeMsg{Width: 80, Height: 40})
+	h.Update(tea.WindowSizeMsg{Width: 70, Height: 40})
 
 	view := h.View()
 	if !strings.Contains(view, "JumpCloud TUI") {
@@ -101,7 +105,7 @@ func TestHomeScreen_ViewShowsTitle(t *testing.T) {
 
 func TestHomeScreen_CursorMovement(t *testing.T) {
 	h := NewHomeScreen(testEntries())
-	h.Update(tea.WindowSizeMsg{Width: 80, Height: 40})
+	h.Update(tea.WindowSizeMsg{Width: 70, Height: 40})
 
 	// Initial grid cursor at {0,0}.
 	if h.gridCur.row != 0 || h.gridCur.col != 0 {
@@ -123,7 +127,7 @@ func TestHomeScreen_CursorMovement(t *testing.T) {
 
 func TestHomeScreen_EnterPushesListScreen(t *testing.T) {
 	h := NewHomeScreen(testEntries())
-	h.Update(tea.WindowSizeMsg{Width: 80, Height: 40})
+	h.Update(tea.WindowSizeMsg{Width: 70, Height: 40})
 
 	_, cmd := h.Update(tea.KeyMsg{Type: tea.KeyEnter})
 	if cmd == nil {
@@ -142,7 +146,7 @@ func TestHomeScreen_EnterPushesListScreen(t *testing.T) {
 
 func TestHomeScreen_DKeyPushesDashboard(t *testing.T) {
 	h := NewHomeScreen(testEntries())
-	h.Update(tea.WindowSizeMsg{Width: 80, Height: 40})
+	h.Update(tea.WindowSizeMsg{Width: 70, Height: 40})
 
 	_, cmd := h.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("d")})
 	if cmd == nil {
@@ -166,36 +170,34 @@ func TestHomeScreen_DKeyPushesDashboard(t *testing.T) {
 	}
 }
 
-func TestHomeScreen_ShowsVerbCount(t *testing.T) {
-	h := NewHomeScreen(testEntries())
-	h.Update(tea.WindowSizeMsg{Width: 80, Height: 40})
-
-	view := h.View()
-	if !strings.Contains(view, "ops)") {
-		t.Error("view should contain verb count like '(N ops)'")
+func TestHomeScreen_NoOpsCounts(t *testing.T) {
+	overrideBookmarks(t, nil)
+	h := NewHomeScreen(tui.BuildRegistry())
+	h.Update(tea.WindowSizeMsg{Width: 140, Height: 60})
+	if v := h.View(); strings.Contains(v, "ops)") || strings.Contains(v, " ops") {
+		t.Errorf("an op count is not information an admin can use:\n%s", v)
 	}
 }
 
 func TestHomeScreen_BookmarkToggle(t *testing.T) {
 	saved := overrideBookmarks(t, nil)
 	h := NewHomeScreen(testEntries())
-	h.Update(tea.WindowSizeMsg{Width: 80, Height: 40})
+	h.Update(tea.WindowSizeMsg{Width: 70, Height: 40})
 
-	// Bookmark "Users" (gridCur at {0,0}).
+	// Pin "Users" (gridCur at {0,0}).
 	_, cmd := h.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("b")})
 	if cmd == nil {
 		t.Fatal("'b' should produce a command")
 	}
-	msg := cmd()
-	flash, ok := msg.(tui.FlashMsg)
+	flash, ok := cmd().(tui.FlashMsg)
 	if !ok {
-		t.Fatalf("expected FlashMsg, got %T", msg)
+		t.Fatalf("expected FlashMsg, got %T", cmd())
 	}
-	if !strings.Contains(flash.Text, "Bookmarked") {
-		t.Errorf("flash = %q, want contains 'Bookmarked'", flash.Text)
+	if flash.Text != "Pinned Users" {
+		t.Errorf("flash = %q, want 'Pinned Users'", flash.Text)
 	}
-	if !h.bookmarks["users"] {
-		t.Error("'users' should be bookmarked")
+	if h.pinIndex("users") != 0 {
+		t.Error("'users' should be pinned")
 	}
 	if len(*saved) != 1 || (*saved)[0] != "users" {
 		t.Errorf("saved bookmarks = %v, want [users]", *saved)
@@ -203,61 +205,60 @@ func TestHomeScreen_BookmarkToggle(t *testing.T) {
 
 	// Toggle again to remove. Grid cursor is still at {0,0} = Users.
 	_, cmd = h.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("b")})
-	msg = cmd()
-	flash = msg.(tui.FlashMsg)
-	if !strings.Contains(flash.Text, "Removed") {
-		t.Errorf("flash = %q, want contains 'Removed'", flash.Text)
+	flash = cmd().(tui.FlashMsg)
+	if flash.Text != "Unpinned Users" {
+		t.Errorf("flash = %q, want 'Unpinned Users'", flash.Text)
 	}
-	if h.bookmarks["users"] {
-		t.Error("'users' should no longer be bookmarked")
+	if h.pinIndex("users") >= 0 {
+		t.Error("'users' should no longer be pinned")
 	}
 	if len(*saved) != 0 {
 		t.Errorf("saved bookmarks = %v, want empty", *saved)
 	}
 }
 
-func TestHomeScreen_BookmarksSectionInView(t *testing.T) {
+func TestHomeScreen_PinnedRowInView(t *testing.T) {
 	overrideBookmarks(t, []string{"devices"})
 	h := NewHomeScreen(testEntries())
-	h.Update(tea.WindowSizeMsg{Width: 80, Height: 40})
+	h.Update(tea.WindowSizeMsg{Width: 70, Height: 40})
 
 	view := h.View()
-	if !strings.Contains(view, "Bookmarks") {
-		t.Error("view should contain 'Bookmarks' section")
+	if !strings.Contains(view, "Pinned") {
+		t.Error("view should contain the Pinned row")
 	}
 
-	// "Devices" should appear in Bookmarks section AND in its regular category.
+	// "Devices" should appear in the Pinned row AND in its regular category.
 	devicesCount := strings.Count(view, "Devices")
 	if devicesCount < 2 {
-		t.Errorf("'Devices' appears %d times, want >= 2 (bookmarks + regular)", devicesCount)
+		t.Errorf("'Devices' appears %d times, want >= 2 (pinned + regular)", devicesCount)
 	}
 }
 
-func TestHomeScreen_BookmarksHiddenWhenFiltering(t *testing.T) {
+func TestHomeScreen_PinnedRowHiddenWhenFiltering(t *testing.T) {
 	overrideBookmarks(t, []string{"users"})
 	h := NewHomeScreen(testEntries())
-	h.Update(tea.WindowSizeMsg{Width: 80, Height: 40})
+	h.Update(tea.WindowSizeMsg{Width: 70, Height: 40})
 
-	// Verify bookmarks visible before filtering.
+	// Verify pins visible before filtering.
 	view := h.View()
-	if !strings.Contains(view, "Bookmarks") {
-		t.Fatal("view should contain 'Bookmarks' before filtering")
+	if !strings.Contains(view, "Pinned") {
+		t.Fatal("view should contain 'Pinned' before filtering")
 	}
 
 	// Start filtering.
 	h.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("/")})
 	view = h.View()
-	if strings.Contains(view, "Bookmarks") {
-		t.Error("view should NOT contain 'Bookmarks' during filtering")
+	if strings.Contains(view, "Pinned") {
+		t.Error("view should NOT contain 'Pinned' during filtering")
 	}
 }
 
 func TestHomeScreen_BookmarkPersists(t *testing.T) {
 	saved := overrideBookmarks(t, nil)
 	h := NewHomeScreen(testEntries())
-	h.Update(tea.WindowSizeMsg{Width: 80, Height: 40})
+	h.Update(tea.WindowSizeMsg{Width: 70, Height: 40})
 
-	// In 1-column mode (width=80), the grid has:
+	// In 1-column mode (width=70), the grid has:
 	// Row 0: Users (UserMgmt), Row 1: Devices (DeviceMgmt), Row 2: Policies (DeviceMgmt)
 	// Move to "Devices" (row 1) and bookmark.
 	h.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("j")})
@@ -293,14 +294,11 @@ func TestHomeScreen_BookmarkLoadsFromConfig(t *testing.T) {
 	overrideBookmarks(t, []string{"users", "policies"})
 	h := NewHomeScreen(testEntries())
 
-	if !h.bookmarks["users"] {
-		t.Error("'users' should be loaded from config bookmarks")
+	if h.pinIndex("users") != 0 || h.pinIndex("policies") != 1 {
+		t.Error("'users' and 'policies' should be loaded from config in order")
 	}
-	if !h.bookmarks["policies"] {
-		t.Error("'policies' should be loaded from config bookmarks")
-	}
-	if h.bookmarks["devices"] {
-		t.Error("'devices' should NOT be bookmarked")
+	if h.pinIndex("devices") >= 0 {
+		t.Error("'devices' should NOT be pinned")
 	}
 }
 
@@ -332,7 +330,7 @@ func TestHomeScreen_SubMenuPushesSubMenuScreen(t *testing.T) {
 		},
 	}
 	h := NewHomeScreen([]tui.ResourceEntry{subMenu})
-	h.Update(tea.WindowSizeMsg{Width: 80, Height: 40})
+	h.Update(tea.WindowSizeMsg{Width: 70, Height: 40})
 
 	_, cmd := h.Update(tea.KeyMsg{Type: tea.KeyEnter})
 	if cmd == nil {
@@ -359,12 +357,12 @@ func TestHomeScreen_SubMenuShowsArrow(t *testing.T) {
 		},
 	}
 	h := NewHomeScreen([]tui.ResourceEntry{subMenu})
-	h.Update(tea.WindowSizeMsg{Width: 80, Height: 40})
+	h.Update(tea.WindowSizeMsg{Width: 70, Height: 40})
 
 	view := h.View()
-	// The arrow suffix should be present (Unicode right-pointing triangle).
-	if !strings.Contains(view, "\u25b8") {
-		t.Error("view should contain sub-menu arrow indicator")
+	// The sub-menu marker is the focus glyph (a triangle, or ">" in ASCII).
+	if !strings.Contains(view, style.Glyphs().Focus) {
+		t.Error("view should contain sub-menu marker")
 	}
 }
 
@@ -460,7 +458,7 @@ func TestHomeScreen_ResponsiveColumns(t *testing.T) {
 func TestHomeScreen_GridTopBottom(t *testing.T) {
 	overrideBookmarks(t, nil)
 	h := NewHomeScreen(testEntries())
-	h.Update(tea.WindowSizeMsg{Width: 80, Height: 40})
+	h.Update(tea.WindowSizeMsg{Width: 70, Height: 40})
 
 	// Move to bottom (G).
 	h.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("G")})
@@ -475,59 +473,45 @@ func TestHomeScreen_GridTopBottom(t *testing.T) {
 	}
 }
 
-func TestHomeScreen_UpFromGridToBookmarks(t *testing.T) {
+func TestHomeScreen_UpFromGridToPins(t *testing.T) {
 	overrideBookmarks(t, []string{"devices"})
 	h := NewHomeScreen(testEntries())
-	h.Update(tea.WindowSizeMsg{Width: 80, Height: 40})
+	h.Update(tea.WindowSizeMsg{Width: 70, Height: 40})
 
-	// Starts in grid mode (not bookmarks).
-	if h.inBookmarks {
-		t.Fatal("should start in grid mode, not bookmarks")
+	if h.onPins {
+		t.Fatal("should start in the grid, not the Pinned row")
 	}
-
-	// Press up at row 0 should transition to bookmarks.
 	h.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("k")})
-	if !h.inBookmarks {
-		t.Error("pressing up at grid row 0 should enter bookmarks mode")
+	if !h.onPins {
+		t.Error("pressing up at grid row 0 should enter the Pinned row")
 	}
-
-	// Press down past last bookmark should return to grid.
 	h.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("j")})
-	if h.inBookmarks {
-		t.Error("pressing down past last bookmark should return to grid mode")
+	if h.onPins {
+		t.Error("pressing down should return to the grid")
 	}
 	if h.gridCur.row != 0 {
-		t.Errorf("gridCur.row = %d, want 0 after returning from bookmarks", h.gridCur.row)
+		t.Errorf("gridCur.row = %d, want 0 after returning from pins", h.gridCur.row)
 	}
 }
 
-func TestHomeScreen_BookmarkNavigationInGrid(t *testing.T) {
+func TestHomeScreen_PinNavigationOpensTheFocusedPin(t *testing.T) {
 	overrideBookmarks(t, []string{"users", "devices"})
 	h := NewHomeScreen(testEntries())
-	h.Update(tea.WindowSizeMsg{Width: 80, Height: 40})
+	h.Update(tea.WindowSizeMsg{Width: 70, Height: 40})
 
-	// Move up to enter bookmarks.
 	h.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("k")})
-	if !h.inBookmarks {
-		t.Fatal("should be in bookmarks mode")
+	if !h.onPins || h.pinCur != 0 {
+		t.Fatalf("onPins=%v pinCur=%d", h.onPins, h.pinCur)
 	}
-
-	// Cursor should be at last bookmark (index 1).
-	if h.cursor != 1 {
-		t.Errorf("cursor in bookmarks = %d, want 1 (last bookmark)", h.cursor)
-	}
-
-	// Press Enter to open the bookmarked entry.
+	h.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("l")})
 	_, cmd := h.Update(tea.KeyMsg{Type: tea.KeyEnter})
 	if cmd == nil {
-		t.Fatal("Enter on bookmark should produce a command")
+		t.Fatal("Enter on a pin should produce a command")
 	}
-	msg := cmd()
-	pushMsg, ok := msg.(tui.PushScreenMsg)
+	pushMsg, ok := cmd().(tui.PushScreenMsg)
 	if !ok {
-		t.Fatalf("expected PushScreenMsg, got %T", msg)
+		t.Fatalf("expected PushScreenMsg, got %T", cmd())
 	}
-	// Second bookmark is "Devices" (entries are in original order: users, devices).
 	if pushMsg.Screen.Title() != "Devices" {
 		t.Errorf("pushed screen = %q, want 'Devices'", pushMsg.Screen.Title())
 	}
@@ -560,7 +544,7 @@ func TestHomeScreen_ColumnClampOnResize(t *testing.T) {
 func TestHomeScreen_FilterEscReturnsToGrid(t *testing.T) {
 	overrideBookmarks(t, nil)
 	h := NewHomeScreen(testEntries())
-	h.Update(tea.WindowSizeMsg{Width: 80, Height: 40})
+	h.Update(tea.WindowSizeMsg{Width: 70, Height: 40})
 
 	// Enter filter mode.
 	h.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("/")})
@@ -595,9 +579,9 @@ func TestHomeScreen_TwoColumnLayout(t *testing.T) {
 		t.Fatalf("columns = %d, want 2 at width 100", h.columns)
 	}
 
-	// In 2-column mode, col 2 (Access) folds into col 1.
-	// Col 0: User Management (Users)
-	// Col 1: Device Management (Devices), Access (Apps)
+	// Categories split into two even, contiguous runs:
+	// Col 0: User Management (Users), Device Management (Devices)
+	// Col 1: Access (Apps)
 	// Move right to col 1.
 	h.Update(tea.KeyMsg{Type: tea.KeyRight})
 	if h.gridCur.col != 1 {

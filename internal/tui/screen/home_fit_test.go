@@ -40,8 +40,8 @@ func TestHomeFitsShortTerminal(t *testing.T) {
 		{name: "height 20, top", height: 20},
 		{name: "height 5", height: 5, downs: 7, wantAbove: true},
 		{name: "height 6, every row", height: 6, downs: 30, wantAbove: true},
-		{name: "unknown height", height: 0, downs: 12, wantAbove: true},
-		{name: "cursor in bookmarks", height: 12, bookmarks: []string{"users", "devices"}},
+		{name: "unknown height", height: 0, downs: 25, wantAbove: true},
+		{name: "cursor in the Pinned row", height: 12, bookmarks: []string{"users", "devices"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			overrideBookmarks(t, tc.bookmarks)
@@ -52,10 +52,16 @@ func TestHomeFitsShortTerminal(t *testing.T) {
 			for i := 0; i < tc.downs; i++ {
 				h.Update(tea.KeyMsg{Type: tea.KeyDown})
 			}
+			if len(tc.bookmarks) > 0 {
+				h.Update(tea.KeyMsg{Type: tea.KeyUp}) // up from grid row 0 into the Pinned row
+				if !h.onPins {
+					t.Fatal("up did not reach the Pinned row")
+				}
+			}
 			var sel *tui.ResourceEntry
-			if h.inBookmarks {
-				bm := h.bookmarkedEntries()
-				sel = &bm[h.cursor]
+			if h.onPins {
+				e, _ := h.resolver.Entry(h.pins[h.pinCur].Resource)
+				sel = &e
 			} else {
 				sel = h.currentGridEntry()
 			}

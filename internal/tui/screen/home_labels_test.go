@@ -11,25 +11,38 @@ import (
 	"github.com/TheJumpCloud/jc-cli/internal/api"
 	"github.com/TheJumpCloud/jc-cli/internal/schema"
 	"github.com/TheJumpCloud/jc-cli/internal/tui"
+	"github.com/TheJumpCloud/jc-cli/internal/tui/session"
+	"github.com/TheJumpCloud/jc-cli/internal/tui/style"
 )
 
-func TestHomeScreen_EntrySuffixes(t *testing.T) {
-	h := NewHomeScreen(nil)
+// Home shows no op counts: a read-only entry carries the text marker "ro", a
+// sub-menu carries the focus glyph, and everything else carries nothing.
+func TestHomeScreen_EntryMarkers(t *testing.T) {
+	roSession := session.New(session.Options{Profile: "ops", Role: "read_only", Lookup: func(string) (string, bool) { return "destructive", true }})
+	noLookup := session.New(session.Options{Profile: "ops"})
+	list := func(context.Context, *api.V2Client) ([]json.RawMessage, int, error) { return nil, 0, nil }
 	for _, tc := range []struct {
 		name  string
+		sess  *session.Session
 		entry tui.ResourceEntry
 		want  string
 	}{
-		{"writable", tui.ResourceEntry{DisplayName: "Users", Schema: schema.ResourceSchema{Verbs: []string{"list", "get", "create"}}}, "Users (3 ops)"},
-		{"read-only verbs", tui.ResourceEntry{DisplayName: "Insights", Schema: schema.ResourceSchema{Verbs: []string{"query", "count", "distinct"}}}, "Insights (read-only)"},
-		{"custom area", tui.ResourceEntry{DisplayName: "Agents", Schema: schema.ResourceSchema{Verbs: []string{"list", "get", "create"}},
-			ListFunc: func(context.Context, *api.V2Client) ([]json.RawMessage, int, error) { return nil, 0, nil }}, "Agents (read-only)"},
-		{"authoring", tui.ResourceEntry{DisplayName: "Workflow Templates", Authoring: true, Schema: schema.ResourceSchema{Verbs: []string{"list", "get"}}}, "Workflow Templates (2 ops)"},
-		{"associations", tui.ResourceEntry{DisplayName: "Software", GraphSourceType: "software_app", Schema: schema.ResourceSchema{Verbs: []string{"list", "get"}}}, "Software (2 ops)"},
-		{"no schema", tui.ResourceEntry{DisplayName: "MFA Overview"}, "MFA Overview"},
+		{"writable", t36WritableSession(), tui.ResourceEntry{Key: "users", DisplayName: "Users", ListEndpoint: "/systemusers", Schema: schema.ResourceSchema{Verbs: []string{"list", "get", "create"}}}, "Users"},
+		{"no session keeps capability only", nil, tui.ResourceEntry{Key: "users", DisplayName: "Users", ListEndpoint: "/systemusers", Schema: schema.ResourceSchema{Verbs: []string{"list", "get", "create"}}}, "Users"},
+		{"read-only verbs", t36WritableSession(), tui.ResourceEntry{Key: "insights", DisplayName: "Insights", Schema: schema.ResourceSchema{Verbs: []string{"query", "count", "distinct"}}}, "Insights ro"},
+		{"custom area", t36WritableSession(), tui.ResourceEntry{Key: "agents", DisplayName: "Agents", ListFunc: list, Schema: schema.ResourceSchema{Verbs: []string{"list", "get", "create"}}}, "Agents ro"},
+		{"authoring", t36WritableSession(), tui.ResourceEntry{Key: "workflow-templates", DisplayName: "Workflow Templates", Authoring: true, Schema: schema.ResourceSchema{Verbs: []string{"list", "get"}}}, "Workflow Templates"},
+		// GraphSourceType alone is not capability: it counts when the session can bind.
+		{"associations, writable", t36WritableSession(), tui.ResourceEntry{Key: "software", DisplayName: "Software", ListEndpoint: "/x", GraphSourceType: "software_app", Schema: schema.ResourceSchema{Verbs: []string{"list", "get"}}}, "Software"},
+		{"associations, no class for graph bind", noLookup, tui.ResourceEntry{Key: "software", DisplayName: "Software", ListEndpoint: "/x", GraphSourceType: "software_app", Schema: schema.ResourceSchema{Verbs: []string{"list", "get"}}}, "Software ro"},
+		{"read_only role", roSession, tui.ResourceEntry{Key: "users", DisplayName: "Users", ListEndpoint: "/systemusers", Schema: schema.ResourceSchema{Verbs: []string{"list", "get", "create"}}}, "Users ro"},
+		{"write verb with no CLI command", t36WritableSession(), tui.ResourceEntry{Key: "x", DisplayName: "Odd", ListEndpoint: "/x", Schema: schema.ResourceSchema{Verbs: []string{"list", "get"}}}, "Odd ro"},
+		{"bespoke screen that writes", t36WritableSession(), tui.ResourceEntry{Key: "password-policies", DisplayName: "Password Policies"}, "Password Policies"},
+		{"bespoke screen that reads", t36WritableSession(), tui.ResourceEntry{Key: "mfa-overview", DisplayName: "MFA Overview"}, "MFA Overview ro"},
+		{"sub-menu", t36WritableSession(), tui.ResourceEntry{Key: "reports", DisplayName: "Reports", SubMenu: []tui.ResourceEntry{{Key: "a"}}}, "Reports " + style.Glyphs().Focus},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			got := strings.TrimSpace(h.renderEntryLine(tc.entry, false))
+			got := strings.Join(strings.Fields(entryRow(tc.sess, tc.entry, false, 40)), " ")
 			if got != tc.want {
 				t.Errorf("got %q, want %q", got, tc.want)
 			}
@@ -53,9 +66,11 @@ func TestReadOnlyLabelMatchesTheScreens(t *testing.T) {
 			}
 			labelled++
 			l := NewListScreen(e)
+			l.SetSession(t36WritableSession())
 			d := NewDetailScreen(e, "x", "x")
+			d.SetSession(t36WritableSession())
 			d.data = json.RawMessage(`{"_id":"x"}`)
-			keys := l.HelpKeys() + "  " + d.HelpKeys()
+			keys := hints(l.Bindings()) + "  " + hints(d.Bindings())
 			for _, w := range []string{"n:", "e:edit", "D:", "tab:"} {
 				if strings.Contains(keys, w) {
 					t.Errorf("%s is labelled read-only, but its screens offer %q (%s)", e.Key, w, keys)
