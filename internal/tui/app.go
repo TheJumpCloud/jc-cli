@@ -157,9 +157,11 @@ func (a *App) update(msg tea.Msg, origin FrameScope) tea.Cmd {
 		}
 		return nil
 	}
+	intent := false
 	if m, ok := msg.(routedMsg); ok {
 		origin = m.scope
 		msg = m.msg
+		intent = m.intent
 		if a.index(origin) < 0 {
 			return nil
 		}
@@ -168,6 +170,14 @@ func (a *App) update(msg tea.Msg, origin FrameScope) tea.Cmd {
 			case PushScreenMsg, PopScreenMsg, ReplaceScreenMsg, FlashMsg, helpPushMsg:
 				return nil
 			}
+		}
+	}
+	// A key-driven pop or replace (esc, any InstallGlobal) obeys the same guard
+	// as q, ctrl+o and H: it must not discard a write's result.
+	switch msg.(type) {
+	case PopScreenMsg, ReplaceScreenMsg:
+		if intent && a.nav.Depth() > 0 && a.writing(a.nav.frames[a.nav.Depth()-1:]) {
+			return a.refuseLeave(false)
 		}
 	}
 	if origin.id != 0 {

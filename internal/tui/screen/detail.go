@@ -296,6 +296,8 @@ func (d *DetailScreen) typeDeleteName(msg tea.KeyMsg) {
 		if r := []rune(d.deleteInput); len(r) > 0 {
 			d.deleteInput = string(r[:len(r)-1])
 		}
+	case tea.KeySpace: // terminals send space as KeySpace, not KeyRunes
+		d.deleteInput += " "
 	case tea.KeyRunes:
 		d.deleteInput += string(msg.Runes)
 	}
@@ -377,15 +379,18 @@ func (d *DetailScreen) Bindings() []binding.Binding {
 	if !fields {
 		tabDesc = "fields"
 	}
+	// While a delete is in flight, esc and D only explain; the result must land.
+	inflight := teach("Delete in progress, wait for it to finish")
 	bs := []binding.Binding{
-		hid(popCmd, nil, "esc"),
+		hid(popCmd, func() bool { return !d.deleting }, "esc"),
+		hid(inflight, func() bool { return d.deleting }, "esc", "D"),
 		hid(teach("Delete moved to D"), nil, "d"),
 		adv(groupNav, 85, "tab", tabDesc, []string{"tab"}, d.toggleTab, func() bool { return len(d.assocTargets) > 0 && loaded }),
 	}
 	if fields {
 		bs = append(bs,
-			adv(groupAct, 70, "D", "delete", []string{"D"}, d.beginDelete, func() bool { return deleteOK }),
-			hid(d.beginDelete, func() bool { return canDelete && !deleteOK }, "D"),
+			adv(groupAct, 70, "D", "delete", []string{"D"}, d.beginDelete, func() bool { return deleteOK && !d.deleting }),
+			hid(d.beginDelete, func() bool { return canDelete && !deleteOK && !d.deleting }, "D"),
 		)
 	} else {
 		bs = append(bs,

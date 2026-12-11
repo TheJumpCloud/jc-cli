@@ -43,30 +43,58 @@ func leaveSafe(s Screen) bool {
 	return ok && l.SafeToLeave()
 }
 
+// writing reports a frame whose write is in flight. Leaving would discard the
+// result (no flash, no list refresh), so every leave path refuses until it lands.
+func (a *App) writing(frames []navFrame) bool {
+	for _, f := range frames {
+		if b, ok := f.screen.(BusyScreen); ok && b.Busy() && !leaveSafe(f.screen) {
+			return true
+		}
+	}
+	return false
+}
+
 func (a *App) canLeave() bool {
+	if a.writing(a.nav.frames[1:]) {
+		return false
+	}
 	for _, frame := range a.nav.frames[1:] {
-		if b, ok := frame.screen.(BusyScreen); ok && b.Busy() && !leaveSafe(frame.screen) {
-			return false
-		}
-		if s, ok := frame.screen.(DirtyScreen); ok && s.Dirty() {
-			return false
-		}
-		// Legacy editors have no dirty contract; conservatively preserve drafts.
-		if _, ok := frame.screen.(TextInputScreen); ok {
+		if s, ok := frame.screen.(DirtyScreen); ok {
+			if s.Dirty() {
+				return false
+			}
+		} else if _, ok := frame.screen.(TextInputScreen); ok {
+			// Legacy editors have no dirty contract yet; conservatively preserve drafts.
 			name := reflect.Indirect(reflect.ValueOf(frame.screen)).Type().Name()
 			if strings.Contains(name, "FormScreen") || strings.Contains(name, "AuthoringScreen") || strings.Contains(name, "EditorScreen") {
 				return false
 			}
 		}
 	}
-	return !a.statusBar.Loading
+	return true
+}
+
+func flashCmdMsg(text string) tea.Cmd {
+	return func() tea.Msg { return FlashMsg{Text: text, Severity: component.Warn} }
+}
+
+// refuseLeave is the one guard for quit, back, home and key-driven pops. It
+// returns a flash command when leaving is not allowed, else nil. ctrl+c skips
+// it. Decision: a write in flight refuses quit instead of deferring it; the
+// wait is short and ctrl+c remains the explicit hard quit.
+func (a *App) refuseLeave(quitting bool) tea.Cmd {
+	if a.writing(a.nav.frames) {
+		return flashCmdMsg("Delete in progress, wait for it to finish (ctrl+c quits now)")
+	}
+	if !quitting && !a.canLeave() {
+		return flashCmdMsg("Finish work or save the draft before leaving")
+	}
+	return nil
 }
 
 func (a *App) leave(home bool) tea.Cmd {
-	if !a.canLeave() {
-		return func() tea.Msg {
-			return FlashMsg{Text: "Finish work or save the draft before leaving", Severity: component.Warn}
-		}
+	if c := a.refuseLeave(false); c != nil {
+		return c
 	}
 	if home {
 		return func() tea.Msg { return homeMsg{} }
@@ -83,7 +111,14 @@ func (a *App) installDefaults() {
 		groups := a.helpGroups()
 		return func() tea.Msg { return helpPushMsg{screen: &appHelpScreen{modal: component.HelpModal{Groups: groups}}} }
 	}})
-	a.InstallGlobal(binding.Binding{Key: key.NewBinding(key.WithKeys("q"), key.WithHelp("q", "quit")), Group: "Global", Priority: 10, Enabled: a.browsing, Handler: func() tea.Cmd { a.quitting = true; a.disposeAll(); return tea.Quit }})
+	a.InstallGlobal(binding.Binding{Key: key.NewBinding(key.WithKeys("q"), key.WithHelp("q", "quit")), Group: "Global", Priority: 10, Enabled: a.browsing, Handler: func() tea.Cmd {
+		if c := a.refuseLeave(true); c != nil {
+			return c
+		}
+		a.quitting = true
+		a.disposeAll()
+		return tea.Quit
+	}})
 	a.InstallGlobal(binding.Binding{Key: key.NewBinding(key.WithKeys("ctrl+o"), key.WithHelp("ctrl+o", "back")), Group: "Global", Priority: 20, Enabled: func() bool { return a.browsing() && a.nav.Depth() > 1 }, Handler: func() tea.Cmd { return a.leave(false) }})
 	a.InstallGlobal(binding.Binding{Key: key.NewBinding(key.WithKeys("H"), key.WithHelp("H", "home")), Group: "Global", Priority: 15, Enabled: func() bool { return a.browsing() && a.nav.Depth() > 1 }, Handler: func() tea.Cmd { return a.leave(true) }})
 }

@@ -232,7 +232,7 @@ func TestT36BusyHeaderAndLeave(t *testing.T) {
 	if strings.Contains(d.View(), "JumpCloud TUI") || !det.deleting {
 		t.Fatalf("left a screen with a delete in flight:\n%s", d.View())
 	}
-	if !strings.Contains(d.View(), "Finish work or save the draft before leaving") {
+	if !strings.Contains(d.View(), "Delete in progress") {
 		t.Fatalf("leaving mid-delete must warn:\n%s", d.View())
 	}
 }
