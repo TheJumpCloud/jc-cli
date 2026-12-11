@@ -51,6 +51,7 @@ func (p *Plan) Invalidate() { p.mu.Lock(); defer p.mu.Unlock(); p.valid = false 
 type Details struct {
 	Verb, Class, Org, Command string
 	Targets                   []string
+	Count                     int // authorized targets only; display-only extras are excluded
 	Diff                      []string
 	Phrase                    string
 }
@@ -76,6 +77,7 @@ func (p *Plan) Details() Details {
 	}
 	preview := NewAction(a.Argv, a.Targets, a.Plan, p.sensitive...)
 	d.Command = strings.SplitN(strings.TrimPrefix(preview.Preview, "Command: "), "\n", 2)[0]
+	d.Count = len(d.Targets)
 	d.Targets = append(d.Targets, p.also...)
 	d.Diff = planDiff(p.before, a.Plan, p.sensitive)
 	path := strings.Join(a.Argv, " ")

@@ -47,6 +47,9 @@ func TestT48CommandsRunPlanShowsTarget(t *testing.T) {
 		if len(d.Targets) != 2 || d.Targets[0] != cC || !strings.Contains(d.Targets[1], tc.id) || !strings.Contains(d.Targets[1], tc.label) {
 			t.Errorf("%s: Details.Targets = %q", tc.name, d.Targets)
 		}
+		if d.Count != 1 {
+			t.Errorf("%s: Count = %d, want 1 (the second target is display-only)", tc.name, d.Count)
+		}
 		if d.Phrase != "Update Agents" {
 			t.Errorf("%s: typed phrase changed to %q", tc.name, d.Phrase)
 		}

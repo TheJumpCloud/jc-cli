@@ -74,7 +74,7 @@ func TestT47SimpleConfirmHasNoTargetLine(t *testing.T) {
 
 // One field's unterminated escape must not eat the trusted text beside it.
 func TestT47PlanViewSanitizesPerField(t *testing.T) {
-	d := session.Details{Verb: "lock", Class: "mutating", Org: "ProdOrg", Targets: []string{"id\x1b]0;evil"}}
+	d := session.Details{Verb: "lock", Class: "mutating", Org: "ProdOrg", Targets: []string{"id\x1b]0;evil"}, Count: 1}
 	v := (PlanView{Details: d, Width: 80, Height: 12, Decision: "y: confirm"}).View()
 	for _, want := range []string{"Org: ProdOrg", "Count: 1", "y: confirm"} {
 		if !strings.Contains(v, want) {
