@@ -49,11 +49,12 @@ type ListScreen struct {
 
 	all         []json.RawMessage // loaded rows, in server order (the table shows a view of them)
 	pg          listPager
-	loading     bool  // a first-page request is in flight (rows, if any, stay visible)
-	loadErr     error // the first page failed and there are no rows to keep
-	refreshErr  error // a refresh failed; the older rows are still shown
-	notFound    bool  // a known integration answered 404: not configured
-	provisional bool  // rows on screen answer the previous query; the new one is loading
+	loading     bool          // a first-page request is in flight (rows, if any, stay visible)
+	loadErr     error         // the first page failed and there are no rows to keep
+	refreshErr  error         // a refresh failed; the older rows are still shown
+	rf          *refreshState // a refresh still walking back to the user's depth
+	notFound    bool          // a known integration answered 404: not configured
+	provisional bool          // rows on screen answer the previous query; the new one is loading
 	preview     component.QueryInput
 	destErr     string
 	started     time.Time
@@ -96,12 +97,12 @@ func NewListScreen(entry tui.ResourceEntry) *ListScreen {
 }
 
 // NewListScreenForDestination opens the list already showing a saved or linked
-// query: dest.Query is the filter prompt's text (one chip per line, see
-// destinationQuery) and dest.Sort is "field" or "-field". A query that does not
+// query: dest.Query is the canonical chip text (see
+// EncodeDestinationQuery) and dest.Sort is "field" or "-field". A query that does not
 // parse is not applied; the list says so instead of silently showing everything.
 func NewListScreenForDestination(entry tui.ResourceEntry, dest session.Destination) *ListScreen {
 	l := NewListScreen(entry)
-	search, filters, err := parseDestinationQuery(dest.Query, l.filterBar.Fields)
+	search, filters, err := ParseDestinationQuery(dest.Query, l.filterBar.Fields)
 	if err != nil {
 		l.destErr = err.Error()
 	} else {
@@ -121,7 +122,7 @@ func NewListPickerForDestination(entry tui.ResourceEntry, dest session.Destinati
 // Destination is the navigation intent that reopens this view.
 func (l *ListScreen) Destination() session.Destination {
 	q := l.currentQuery()
-	return session.Destination{Resource: l.entry.Key, Query: destinationQuery(q.Search, q.Filters), Sort: q.Sort}
+	return session.Destination{Resource: l.entry.Key, Query: EncodeDestinationQuery(q.Search, q.Filters), Sort: q.Sort}
 }
 
 // SetFetcher allows injecting a custom fetcher (for tests).
@@ -399,6 +400,10 @@ func (l *ListScreen) stopLoading() tea.Cmd {
 	wasFirst := l.pg.first
 	l.cancelLoad()
 	l.loading = false
+	if l.rf != nil && !wasFirst {
+		l.commitRefresh() // the pages already fetched are fresh; keep them
+	}
+	l.rf = nil
 	switch {
 	case !wasFirst:
 		l.pg.cancelled = true // the rows are kept; m resumes

@@ -7,6 +7,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
 	"unicode/utf8"
 
 	"github.com/TheJumpCloud/jc-cli/internal/config"
@@ -49,26 +50,70 @@ func (q listQuery) text() string {
 	return strings.Join(parts, " ")
 }
 
-// Destination query text: one chip per line, each parseable by the filter
-// prompt ("~term" or "field:op:value"), so a pin or dashboard link carries
-// exactly what a user could type.
+// Destination query text (the one encoding of session.Destination.Query).
+// One chip per line, each exactly what the filter prompt accepts: "~term" or
+// "field:op:value" with op one of eq ne gt gte lt lte. A backslash, LF or CR
+// inside a chip is written \\, \n, \r so a chip never spans lines. Chips are
+// trimmed, so edge whitespace is not part of a value (the prompt trims too).
+// The list, pins, the dashboard and every Wave 5 opener build and read this
+// text only through the two functions below.
 
-func destinationQuery(search string, filters []filter.Expression) string {
+var chipEscaper = strings.NewReplacer(`\`, `\\`, "\n", `\n`, "\r", `\r`)
+
+func unescapeChip(s string) string {
+	var b strings.Builder
+	for i := 0; i < len(s); i++ {
+		if s[i] == '\\' && i+1 < len(s) {
+			switch s[i+1] {
+			case '\\':
+				b.WriteByte('\\')
+				i++
+				continue
+			case 'n':
+				b.WriteByte('\n')
+				i++
+				continue
+			case 'r':
+				b.WriteByte('\r')
+				i++
+				continue
+			}
+		}
+		b.WriteByte(s[i])
+	}
+	return b.String()
+}
+
+// EncodeDestinationQuery is the canonical Destination.Query for a search and
+// filters: the filter chips in order, then the search chip.
+func EncodeDestinationQuery(search string, filters []filter.Expression) string {
 	var lines []string
 	for _, f := range filters {
-		lines = append(lines, f.Field+":"+f.Operator+":"+f.Value)
+		lines = append(lines, chipEscaper.Replace(f.Field+":"+f.Operator+":"+f.Value))
 	}
 	if search != "" {
-		lines = append(lines, "~"+search)
+		lines = append(lines, chipEscaper.Replace("~"+search))
 	}
 	return strings.Join(lines, "\n")
 }
 
-func parseDestinationQuery(text string, fields []string) (search string, filters []filter.Expression, err error) {
+// ParseDestinationQuery reads Destination.Query. It accepts everything the
+// filter prompt does per line (so "os=macOS" and a bare word also work) and
+// returns at most one search. fields, when non-empty, restricts filter fields;
+// pass nil to check syntax only. A control character in a chip, or a second
+// search chip, is an error: the text is never silently reinterpreted.
+func ParseDestinationQuery(text string, fields []string) (search string, filters []filter.Expression, err error) {
 	for _, line := range strings.Split(text, "\n") {
+		line = unescapeChip(strings.TrimSpace(line))
+		if strings.ContainsFunc(line, unicode.IsControl) {
+			return "", nil, fmt.Errorf("saved query %q: a control character cannot be part of a query", line)
+		}
 		q := component.ParseQueryInput(line, fields)
 		switch q.Kind {
 		case component.QuerySearch:
+			if search != "" {
+				return "", nil, fmt.Errorf("saved query %q: only one search term is allowed", line)
+			}
 			search = q.Search
 		case component.QueryFilter:
 			filters = append(filters, q.Filter)
@@ -85,7 +130,7 @@ func DestinationFromPin(p config.Pin) session.Destination {
 	for _, f := range p.Filters {
 		fs = append(fs, filter.Expression{Field: f.Field, Operator: f.Op, Value: f.Value})
 	}
-	return session.Destination{Resource: p.Resource, Query: destinationQuery(p.Search, fs), Sort: p.Sort}
+	return session.Destination{Resource: p.Resource, Query: EncodeDestinationQuery(p.Search, fs), Sort: p.Sort}
 }
 
 // pinScopeOf is the effective session a scoped pin belongs to.

@@ -7,7 +7,6 @@ import (
 	"unicode"
 
 	"github.com/TheJumpCloud/jc-cli/internal/config"
-	"github.com/TheJumpCloud/jc-cli/internal/filter"
 	"github.com/TheJumpCloud/jc-cli/internal/tui"
 	"github.com/TheJumpCloud/jc-cli/internal/tui/component"
 	"github.com/TheJumpCloud/jc-cli/internal/tui/session"
@@ -20,13 +19,14 @@ import (
 // single route table (the registry) and a single set of screen constructors.
 //
 // Resource is a registry key, top-level or a sub-menu child. ID opens the
-// object's detail screen (Label is only its display name). Query/Sort/Filters
-// open the entry's list with that query applied before the first fetch.
-// InsightsScope is carried for the Insights form; the form consumes it.
+// object's detail screen (Label is only its display name). Query/Sort open the
+// entry's list with that query applied before the first fetch; Query is the
+// canonical chip text documented on session.Destination and built with
+// EncodeDestinationQuery. InsightsScope is carried for the Insights form; the
+// form consumes it.
 type Destination struct {
 	session.Destination
-	Label   string
-	Filters []config.PinFilter
+	Label string
 }
 
 // ErrUnknownDestination means the registry has no entry for the key.
@@ -38,26 +38,18 @@ func EntryDestination(e tui.ResourceEntry) Destination {
 }
 
 // FromSession converts the session package's destination value. Its Query is
-// either a search term written "~term" or one filter expression ("os=macOS").
+// the canonical chip text (see ParseDestinationQuery); it is checked here and
+// stored in canonical form, so "department=Eng" and "department:eq:Eng" are one.
 func FromSession(d session.Destination) (Destination, error) {
-	out := Destination{Destination: d}
-	q := strings.TrimSpace(d.Query)
-	out.Query = ""
-	switch {
-	case q == "":
-	case strings.HasPrefix(q, "~"):
-		out.Query = strings.TrimSpace(q[1:])
-	default:
-		expr, err := filter.Parse(q)
-		if err != nil {
-			return Destination{}, err
-		}
-		out.Filters = []config.PinFilter{{Field: expr.Field, Op: expr.Operator, Value: expr.Value}}
+	search, filters, err := ParseDestinationQuery(d.Query, nil)
+	if err != nil {
+		return Destination{}, err
 	}
-	return out, nil
+	d.Query = EncodeDestinationQuery(search, filters)
+	return Destination{Destination: d}, nil
 }
 
-func (d Destination) hasQuery() bool { return d.Query != "" || d.Sort != "" || len(d.Filters) > 0 }
+func (d Destination) hasQuery() bool { return d.Query != "" || d.Sort != "" }
 
 // Validate checks the destination's own data. Query data goes through the
 // same rules as a stored query pin (field names, operators, no credentials,
@@ -77,13 +69,25 @@ func (d Destination) Validate() error {
 		return nil
 	}
 	if d.hasQuery() {
-		return d.queryPin(config.PinScope{Profile: "-", Region: "-"}, "query").Validate()
+		p, err := d.queryPin(config.PinScope{Profile: "-", Region: "-"}, "query")
+		if err != nil {
+			return err
+		}
+		return p.Validate()
 	}
 	return nil
 }
 
-func (d Destination) queryPin(scope config.PinScope, label string) config.Pin {
-	return config.QueryPin(scope, d.Resource, label, d.Query, d.Filters, d.Sort)
+func (d Destination) queryPin(scope config.PinScope, label string) (config.Pin, error) {
+	search, filters, err := ParseDestinationQuery(d.Query, nil)
+	if err != nil {
+		return config.Pin{}, err
+	}
+	var fs []config.PinFilter
+	for _, f := range filters {
+		fs = append(fs, config.PinFilter{Field: f.Field, Op: f.Operator, Value: f.Value})
+	}
+	return config.QueryPin(scope, d.Resource, label, search, fs, d.Sort), nil
 }
 
 // PinDestination is the destination a stored pin opens.
@@ -93,7 +97,7 @@ func PinDestination(p config.Pin) Destination {
 	case config.PinObject:
 		d.ID = p.ObjectID
 	case config.PinQuery:
-		d.Query, d.Sort, d.Filters = p.Search, p.Sort, p.Filters
+		d.Destination = DestinationFromPin(p)
 	}
 	return d
 }
@@ -109,7 +113,10 @@ func (d Destination) Pin(scope config.PinScope) (config.Pin, error) {
 	case d.ID != "":
 		p = config.ObjectPin(scope, d.Resource, d.ID, d.Label)
 	case d.hasQuery():
-		p = d.queryPin(scope, d.Label)
+		var err error
+		if p, err = d.queryPin(scope, d.Label); err != nil {
+			return config.Pin{}, err
+		}
 	default:
 		p = config.ResourcePin(d.Resource)
 	}
@@ -183,7 +190,7 @@ func (r *DestinationResolver) Screen(d Destination) (tui.Screen, error) {
 	}
 	// The list's own destination constructor takes the query as data, so a value
 	// holding = < > ! reaches the filter exactly as stored.
-	l := NewListScreenForDestination(e, DestinationFromPin(d.queryPin(config.PinScope{Profile: "-", Region: "-"}, "query")))
+	l := NewListScreenForDestination(e, d.Destination)
 	if l.destErr != "" {
 		return nil, errors.New("the saved query cannot be applied to this list: " + l.destErr)
 	}
