@@ -18,6 +18,7 @@ import (
 	tuifetch "github.com/TheJumpCloud/jc-cli/internal/tui/fetch"
 	"github.com/TheJumpCloud/jc-cli/internal/tui/screen"
 	"github.com/TheJumpCloud/jc-cli/internal/tui/session"
+	"github.com/TheJumpCloud/jc-cli/internal/tui/style"
 )
 
 // End-to-end through the real App and a real Bubble Tea program: the detail
@@ -226,8 +227,9 @@ func (a *e2eApp) choose(label string) {
 }
 
 func focusLine(view string) string {
+	g := style.Glyphs().Selected
 	for _, l := range strings.Split(view, "\n") {
-		if strings.Contains(l, "▌") || strings.Contains(l, "> ") {
+		if strings.HasPrefix(strings.TrimSpace(l), g) {
 			return l
 		}
 	}
@@ -473,7 +475,7 @@ func chooserRows(view string) []string {
 	var rows []string
 	in := false
 	for _, l := range strings.Split(view, "\n") {
-		t := strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(l), "▌"))
+		t := strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(l), style.Glyphs().Selected))
 		switch {
 		case strings.HasPrefix(t, "───"):
 			in = !in && len(rows) == 0

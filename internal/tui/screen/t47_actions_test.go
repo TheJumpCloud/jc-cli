@@ -12,6 +12,7 @@ import (
 	"github.com/TheJumpCloud/jc-cli/internal/tui/actions"
 	"github.com/TheJumpCloud/jc-cli/internal/tui/component"
 	"github.com/TheJumpCloud/jc-cli/internal/tui/session"
+	"github.com/TheJumpCloud/jc-cli/internal/tui/style"
 	tea "github.com/charmbracelet/bubbletea"
 )
 
@@ -181,10 +182,11 @@ func (te *t47Env) choose(label string) {
 	te.d.Settle()
 }
 
-// selectedLine is the line carrying the table's focus marker.
+// t47Focus is the chooser or list line carrying the focus marker (any glyph set).
 func t47Focus(view string) string {
+	g := style.Glyphs().Selected
 	for _, l := range strings.Split(view, "\n") {
-		if strings.Contains(l, "▌") || strings.Contains(l, "> ") {
+		if strings.HasPrefix(strings.TrimSpace(l), g) {
 			return l
 		}
 	}
