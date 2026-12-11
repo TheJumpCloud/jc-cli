@@ -119,12 +119,6 @@ func queryPin(scope config.PinScope, resource, display string, q listQuery) conf
 	return config.QueryPin(scope, resource, label, q.Search, fs, q.Sort)
 }
 
-// Seams for tests: the real pin store is used unless a test swaps them.
-var (
-	pinLoader = config.LoadPins
-	pinSaver  = config.SavePins
-)
-
 // savePinned appends p to the scope's pins. added is false when it was there.
 func savePinned(scope config.PinScope, p config.Pin) (added bool, err error) {
 	if err := p.Validate(); err != nil {

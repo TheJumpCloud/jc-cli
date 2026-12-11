@@ -313,13 +313,6 @@ func buildFields(key string, sc schema.ResourceSchema, id string, data json.RawM
 	return secs, hidden, nil
 }
 
-func ellipsis() string {
-	if style.Glyphs().Focus == ">" {
-		return "..."
-	}
-	return "\u2026"
-}
-
 // cellTrunc cuts s to at most w cells.
 func cellTrunc(s string, w int) string {
 	if w <= 0 {
