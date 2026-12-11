@@ -77,3 +77,8 @@ func hints(bs []binding.Binding) string {
 	}
 	return strings.Join(out, "  ")
 }
+
+// safe makes tenant- or server-supplied text (names, values, error messages,
+// captured output) safe to print: no terminal control sequences, bidi overrides
+// or line breaks. Apply it to each field before composing or styling.
+func safe(s string) string { return component.SanitizeTerminalText(s) }
