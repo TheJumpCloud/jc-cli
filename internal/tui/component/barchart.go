@@ -35,7 +35,7 @@ func (b BarChart) View() string {
 	}
 
 	items := make([]BarItem, len(b.Items))
-	for i, it := range items {
+	for i, it := range b.Items {
 		it.Label = SanitizeTerminalText(it.Label) // labels can be device-reported
 		items[i] = it
 	}

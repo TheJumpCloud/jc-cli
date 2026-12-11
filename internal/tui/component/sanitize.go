@@ -3,7 +3,20 @@ package component
 import (
 	"strings"
 	"unicode/utf8"
+
+	"github.com/TheJumpCloud/jc-cli/internal/tui/style"
 )
+
+// lineBreakGlyph is what \n and \r turn into, so a break in data stays
+// visible instead of vanishing. The style package has no token for it yet, so
+// this reuses U+00B7 (already inventoried) with an ASCII fallback keyed on the
+// same test statcard uses.
+func lineBreakGlyph() string {
+	if style.Glyphs().Filled == "#" {
+		return "|"
+	}
+	return "\u00b7"
+}
 
 // SanitizeTerminalText makes untrusted text (names, payloads, renderer
 // output) safe to print. The result is single-line and contains no byte the
@@ -12,7 +25,8 @@ import (
 //     or ST terminators) are removed whole, as are their 8-bit C1 forms
 //     (U+0090..U+009F); an unterminated string sequence swallows the rest.
 //   - C0 controls and DEL are dropped; tab becomes four spaces; \n, \r (and
-//     CRLF as one), U+2028 and U+2029 become one space.
+//     CRLF as one), U+2028 and U+2029 become one visible line-break glyph
+//     (U+00B7, or "|" in ASCII/plain mode).
 //   - bidi and format controls (U+202A-202E, U+2066-2069, U+200E/F, U+061C) are
 //     dropped. ZWJ, ZWNJ and variation selectors stay so emoji still render.
 //   - invalid UTF-8 becomes U+FFFD.
@@ -37,7 +51,7 @@ func SanitizeTerminalText(s string) string {
 				if c == '\r' && i < len(s) && s[i] == '\n' {
 					i++
 				}
-				b.WriteByte(' ')
+				b.WriteString(lineBreakGlyph())
 			case c >= 0x20 && c != 0x7f:
 				b.WriteByte(c)
 			}
@@ -52,7 +66,7 @@ func SanitizeTerminalText(s string) string {
 			i = skipC1(s, i, r)
 		case r < 0xa0, isFormatControl(r):
 		case r == 0x2028 || r == 0x2029:
-			b.WriteByte(' ')
+			b.WriteString(lineBreakGlyph())
 		default:
 			b.WriteRune(r)
 		}
