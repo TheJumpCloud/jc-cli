@@ -85,6 +85,7 @@ type ResourceEntry struct {
 	DetailViaList   bool                                      // True when the API has no GET {endpoint}/{id} — detail = list + match (e.g. /applemdms)
 	ListFunc        ListFunc                                  // Lists through the area's own package (see custom_areas.go); read-only, detail from the list
 	Authoring       bool                                      // Its screens write beyond the schema verbs (e.g. new workflow from a template), so never "(read-only)"
+	Description     string                                    // One line for the focused Home entry; Describe falls back to a table by key
 }
 
 // WritePath maps a registry verb to its candidate canonical CLI path. The
@@ -367,7 +368,7 @@ var displayNames = map[string]string{
 	"policy-groups":      "Policy Groups",
 	"user-states":        "User States",
 	"gsuite":             "Google Workspace",
-	"office365":          "M365",
+	"office365":          "Microsoft 365",
 	"duo":                "Duo Security",
 	"custom-emails":      "Custom Emails",
 	"app-templates":      "App Templates",
@@ -718,7 +719,7 @@ func BuildRegistry() []ResourceEntry {
 	// MDM Configuration Profile policy in one continuous session.
 	entries = append(entries, ResourceEntry{
 		Key:         "apple-mdm-payloads",
-		DisplayName: "Apple MDM payloads",
+		DisplayName: "Apple MDM Payloads",
 		Category:    CategoryDeviceMgmt,
 	})
 
@@ -729,7 +730,7 @@ func BuildRegistry() []ResourceEntry {
 	// payload) or surfaces the multi-payload guard.
 	entries = append(entries, ResourceEntry{
 		Key:         "apple-mdm-custom-policies",
-		DisplayName: "Apple MDM custom MDM policies",
+		DisplayName: "Apple MDM Custom Policies",
 		Category:    CategoryDeviceMgmt,
 	})
 
@@ -739,7 +740,7 @@ func BuildRegistry() []ResourceEntry {
 	// draft settings, and create Custom MDM (OMA-URI) policies.
 	entries = append(entries, ResourceEntry{
 		Key:         "windows-mdm-csp",
-		DisplayName: "Windows MDM policies (CSP)",
+		DisplayName: "Windows MDM Policies (CSP)",
 		Category:    CategoryDeviceMgmt,
 	})
 
@@ -748,7 +749,7 @@ func BuildRegistry() []ResourceEntry {
 	// behind it; registry keys are operator knowledge).
 	entries = append(entries, ResourceEntry{
 		Key:         "windows-mdm-registry",
-		DisplayName: "Windows registry policy",
+		DisplayName: "Windows Registry Policy",
 		Category:    CategoryDeviceMgmt,
 	})
 
@@ -758,7 +759,7 @@ func BuildRegistry() []ResourceEntry {
 	// pre-populated for a PUT.
 	entries = append(entries, ResourceEntry{
 		Key:         "windows-mdm-custom-policies",
-		DisplayName: "Windows MDM custom policies",
+		DisplayName: "Windows MDM Custom Policies",
 		Category:    CategoryDeviceMgmt,
 	})
 
@@ -768,7 +769,7 @@ func BuildRegistry() []ResourceEntry {
 	// dashboard, all reusing internal/bundle orchestration.
 	entries = append(entries, ResourceEntry{
 		Key:         "bundles",
-		DisplayName: "Security baseline bundles",
+		DisplayName: "Security Baseline Bundles",
 		Category:    CategorySecurity,
 	})
 
@@ -780,7 +781,7 @@ func BuildRegistry() []ResourceEntry {
 	// entries.
 	entries = append(entries, ResourceEntry{
 		Key:         "directories",
-		DisplayName: "Directories",
+		DisplayName: "Directory Integrations",
 		Category:    CategoryUserMgmt,
 	})
 
@@ -992,26 +993,8 @@ func aliasUnderscoreID(rows []json.RawMessage) []json.RawMessage {
 	return out
 }
 
-// ReadOnlyInTUI reports whether the TUI's screens for this entry only read:
-// it labels the home screen's "(read-only)". It describes the TUI, not the
-// CLI (jc:class covers the CLI): Identity Risk, say, has CLI writes but a
-// read-only screen. The generic screens write only through the create,
-// update and delete verbs (n, E, d) and the associations tab; authoring
-// entries write through screens of their own.
-func (e ResourceEntry) ReadOnlyInTUI() bool {
-	if e.Authoring {
-		return false
-	}
-	if e.ListFunc != nil {
-		return true // custom areas list and show, nothing else
-	}
-	if e.GraphSourceType != "" {
-		return false
-	}
-	for _, v := range e.Schema.Verbs {
-		if v == "create" || v == "update" || v == "delete" {
-			return false
-		}
-	}
-	return true
-}
+// ReadOnlyInTUI reports whether the TUI's screens for this entry only read.
+// It describes the TUI, not the CLI (jc:class covers the CLI): Identity Risk,
+// say, has CLI writes but a read-only screen. It is the capability half of the
+// Home "ro" marker; the session's role is the other half (see WriteCapable).
+func (e ResourceEntry) ReadOnlyInTUI() bool { return !e.WriteCapable() }
