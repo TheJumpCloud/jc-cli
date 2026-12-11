@@ -371,12 +371,9 @@ func TestDetailScreen_AssocNamesEnrichRows(t *testing.T) {
 		Generation: gen,
 	})
 
-	// Columns should now include "name".
-	if len(d.assocTable.Columns) != 3 {
-		t.Fatalf("columns = %v, want 3 columns", d.assocTable.Columns)
-	}
-	if d.assocTable.Columns[1] != "name" {
-		t.Errorf("columns[1] = %q, want 'name'", d.assocTable.Columns[1])
+	// Name comes first, ID second-to-last: name, type, id.
+	if len(d.assocTable.Specs) != 3 || d.assocTable.Specs[0].Title != "Name" || d.assocTable.Specs[2].Title != "ID" {
+		t.Fatalf("specs = %+v, want name, type, id", d.assocTable.Specs)
 	}
 
 	// Rows should contain the name field.
@@ -435,8 +432,8 @@ func TestDetailScreen_AssocNamesPersistAcrossTargets(t *testing.T) {
 	})
 
 	// Name should already be enriched from the persistent cache.
-	if d.assocTable.Columns[1] != "name" {
-		t.Errorf("columns should include name from persistent cache, got %v", d.assocTable.Columns)
+	if !strings.Contains(string(d.assocTable.Rows[0]), "MacBook Pro") {
+		t.Errorf("row should carry the name from the persistent cache, got %s", d.assocTable.Rows[0])
 	}
 
 	var obj map[string]json.RawMessage

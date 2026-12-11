@@ -1,11 +1,14 @@
 package screen
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
-	"sort"
 	"strings"
+	"time"
 
+	"github.com/TheJumpCloud/jc-cli/internal/config"
 	"github.com/TheJumpCloud/jc-cli/internal/schema"
 	"github.com/TheJumpCloud/jc-cli/internal/transrule"
 	"github.com/TheJumpCloud/jc-cli/internal/tui"
@@ -21,31 +24,47 @@ import (
 	tea "github.com/charmbracelet/bubbletea"
 )
 
-// DetailScreen shows all fields of a single resource.
+// DetailScreen shows one resource: a compact header, the Fields tab and, for
+// graph resources, the Associations tab. Rendering lives in
+// detail_fields_view.go and the field model in detail_fields.go.
 type DetailScreen struct {
-	entry      tui.ResourceEntry
-	id         string
-	name       string
-	data       json.RawMessage
-	viewport   viewport.Model
-	spinner    spinner.Model
-	fetcher    *fetch.Fetcher
-	generation int64
-	loading    bool
-	allFields  bool
-	err        string
-	width      int
-	height     int
-	ready      bool
+	entry tui.ResourceEntry
+	id    string
+	name  string
+	data  json.RawMessage
 
-	exporting   bool
-	deleting    bool  // a delete is in flight
-	confirming  bool  // delete confirmation active
-	deleteGen   int64 // generation for the in-flight delete
-	session     *session.Session
-	deletePlan  *session.Action
-	deleteInput string
-	deleteTyped bool
+	viewport viewport.Model
+	spinner  spinner.Model
+	frame    int // spinner frame for the Loading component
+	fetcher  *fetch.Fetcher
+	now      func() time.Time // injected clock: relative times and ages
+
+	generation  int64
+	loading     bool // first read in flight, nothing to show yet
+	refreshing  bool // revalidating data that is already shown
+	loadErr     error
+	staleErr    error // a refresh failed; the data shown is older
+	loadCancel  context.CancelFunc
+	loadStarted time.Time
+	fetchedAt   time.Time
+	extraFields int // fields "all fields" would add; it is offered only if > 0
+	allFields   bool
+	direct      bool   // reached without its list on the trail: the title names the type
+	err         string // last action error (a failed delete), shown as a banner
+
+	width  int
+	height int
+	ready  bool
+
+	exporting  bool
+	deleting   bool // a delete is in flight
+	deleted    bool // the delete landed; this screen is about to pop
+	confirming bool // the delete plan is open
+	deleteGen  int64
+	session    *session.Session
+	confirm    *component.Confirm
+	pending    tea.Cmd // command produced by the confirmation callback
+	ran        bool    // the callback ran during the current confirmKey
 
 	// Associations tab state.
 	activeTab      int // 0=fields, 1=associations
@@ -54,15 +73,29 @@ type DetailScreen struct {
 	assocData      map[string][]json.RawMessage
 	assocLoading   bool
 	assocErr       string
+	assocErrV      error
 	assocTable     component.Table
 	assocGen       int64
 	assocNames     map[string]string // id → resolved name (shared across target types)
+	namesPending   bool              // a name lookup for the current rows is in flight
 }
+
+// detailLoadMsg is the result of a cached detail read.
+type detailLoadMsg struct {
+	Generation int64
+	Result     fetch.PageResult
+	Err        error
+}
+
+// Seams for pins; tests replace them.
+var (
+	detailPinsLoad = config.LoadPins
+	detailPinsSave = config.SavePins
+)
 
 func (d *DetailScreen) SetSession(s *session.Session) {
 	d.session = s
-	d.confirming = false
-	d.deletePlan = nil
+	d.dropConfirm()
 }
 
 // NewDetailScreen creates a detail screen for a specific resource.
@@ -76,17 +109,20 @@ func NewDetailScreen(entry tui.ResourceEntry, id, name string) *DetailScreen {
 		targets = tui.ValidAssocTargets[entry.GraphSourceType]
 	}
 
-	return &DetailScreen{
+	d := &DetailScreen{
 		entry:        entry,
 		id:           id,
 		name:         name,
 		spinner:      s,
+		viewport:     viewport.New(0, 0),
 		fetcher:      fetch.NewFetcher(),
+		now:          time.Now,
 		assocTargets: targets,
 		assocData:    make(map[string][]json.RawMessage),
-		assocTable:   component.Table{Columns: []string{"type", "id"}},
 		assocNames:   make(map[string]string),
 	}
+	d.assocTable.Specs = d.assocSpecs()
+	return d
 }
 
 // SetFetcher allows injecting a custom fetcher (for tests).
@@ -94,84 +130,163 @@ func (d *DetailScreen) SetFetcher(f *fetch.Fetcher) {
 	d.fetcher = f
 }
 
+// SetDirect marks a detail reached without its list beneath it (pins, pivots,
+// association drill-down): its trail entry then names the type, so the
+// breadcrumb is not just a bare name. List-opened details leave it unset, as
+// the list already supplies the type.
+func (d *DetailScreen) SetDirect() { d.direct = true }
+
+func (d *DetailScreen) kind() string { return singular(d.entry.DisplayName, d.entry.Key) }
+
+// Title is the trail entry: the object's name (or its ID when unnamed).
 func (d *DetailScreen) Title() string {
-	if d.name != "" {
-		return d.name
+	t := safe(d.name)
+	if t == "" {
+		t = safe(d.id)
 	}
-	return d.id
+	if d.direct {
+		return d.kind() + ": " + t
+	}
+	return t
 }
 
 func (d *DetailScreen) Init() tea.Cmd {
-	return tea.Batch(d.spinner.Tick, d.fetchDetail())
+	return tea.Batch(d.spinner.Tick, d.loadDetail(false))
 }
 
-func (d *DetailScreen) fetchDetail() tea.Cmd {
-	d.loading = true
-	d.err = ""
+// readCmd is the uncached read of this object, or nil when it has no endpoint.
+func (d *DetailScreen) readCmd() tea.Cmd {
+	e, f, id := d.entry, d.fetcher, d.id
+	if e.ListFunc != nil {
+		return f.FetchCustomDetail(e.Key, fetch.CustomListFunc(e.ListFunc),
+			func(r json.RawMessage) string { return tui.RowID(r, e.Schema.IDField) }, id, 0)
+	}
+	switch e.ClientType {
+	case tui.ClientV1:
+		return f.FetchV1Detail(e.Key, e.ListEndpoint, id, 0)
+	case tui.ClientV2:
+		if e.DetailViaList {
+			// Resources with no single-get endpoint (e.g. /applemdms).
+			return f.FetchV2DetailViaList(e.Key, e.ListEndpoint, id, 0)
+		}
+		return f.FetchV2Detail(e.Key, e.ListEndpoint, id, 0)
+	}
+	return nil
+}
+
+// loadDetail reads through the session's shared detail cache: a fresh hit is
+// shown at once, a stale hit is shown while it revalidates, and refresh (r)
+// bypasses the cache. Data already on screen is never blanked by a reload.
+func (d *DetailScreen) loadDetail(refresh bool) tea.Cmd {
+	if d.loadCancel != nil {
+		d.loadCancel()
+	}
 	d.generation = fetch.NextGeneration()
 	gen := d.generation
-
-	if d.entry.ListFunc != nil {
-		idField := d.entry.Schema.IDField
-		return d.fetcher.FetchCustomDetail(d.entry.Key, fetch.CustomListFunc(d.entry.ListFunc),
-			func(r json.RawMessage) string { return tui.RowID(r, idField) }, d.id, gen)
-	}
-
-	switch d.entry.ClientType {
-	case tui.ClientV1:
-		return d.fetcher.FetchV1Detail(d.entry.Key, d.entry.ListEndpoint, d.id, gen)
-	case tui.ClientV2:
-		if d.entry.DetailViaList {
-			// Resources with no single-get endpoint (e.g. /applemdms).
-			return d.fetcher.FetchV2DetailViaList(d.entry.Key, d.entry.ListEndpoint, d.id, gen)
-		}
-		return d.fetcher.FetchV2Detail(d.entry.Key, d.entry.ListEndpoint, d.id, gen)
-	default:
+	d.loadErr, d.staleErr = nil, nil
+	read := d.readCmd()
+	if read == nil {
+		d.loading, d.refreshing = false, false
+		d.loadErr = fmt.Errorf("%s has no read endpoint", d.entry.Key)
 		return nil
+	}
+	d.loadStarted = d.now()
+	ctx, cancel := context.WithCancel(context.Background())
+	pk := fetch.PageKey{Kind: "detail", Resource: d.entry.Key, Query: d.id}
+	cached, run, cancelRun := d.fetcher.PageRequest(ctx, pk, gen, fetch.DetailTTL, 20*time.Second, refresh,
+		func(context.Context) (fetch.PageResult, error) {
+			m, _ := read().(fetch.DetailResultMsg)
+			if m.Err != nil {
+				return fetch.PageResult{}, m.Err
+			}
+			return fetch.PageResult{Rows: []json.RawMessage{m.Data}, Complete: true}, nil
+		})
+	d.loadCancel = func() {
+		cancel()
+		if cancelRun != nil {
+			cancelRun()
+		}
+	}
+	d.loading, d.refreshing = d.data == nil, d.data != nil
+	if cached != nil && len(cached.Rows) > 0 {
+		d.applyDetail(cached.Rows[0], cached.FetchedAt)
+		d.loading, d.refreshing = false, run != nil
+	}
+	if run == nil {
+		d.refreshing = false
+		return nil
+	}
+	return tea.Batch(d.spinner.Tick, func() tea.Msg {
+		r, err := run()
+		return detailLoadMsg{Generation: gen, Result: r, Err: err}
+	})
+}
+
+func (d *DetailScreen) applyDetail(data json.RawMessage, at time.Time) {
+	d.data, d.fetchedAt = data, at
+	d.loadErr, d.staleErr = nil, nil
+	// The list's name wins: its name field can differ from the schema's.
+	if f := d.entry.Schema.NameField; f != "" && d.name == "" {
+		d.name = component.ExtractName(data, f)
+	}
+	_, d.extraFields, _ = buildFields(d.entry.Key, d.entry.Schema, d.id, data, false, d.now())
+}
+
+// loadDone records a finished read. A failure with data on screen keeps the
+// data and marks it stale; with nothing to show it becomes the error state.
+func (d *DetailScreen) loadDone(data json.RawMessage, at time.Time, err error) {
+	d.loading, d.refreshing = false, false
+	switch {
+	case err == nil:
+		d.applyDetail(data, at)
+	case d.data != nil:
+		d.staleErr = err
+	default:
+		d.loadErr = err
 	}
 }
 
 func (d *DetailScreen) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	switch msg := msg.(type) {
 	case tea.WindowSizeMsg:
-		d.width = msg.Width
-		d.height = msg.Height
-		headerHeight := 3
-		if !d.ready {
-			d.viewport = viewport.New(msg.Width, msg.Height-headerHeight-2)
-			d.ready = true
-		} else {
-			d.viewport.Width = msg.Width
-			d.viewport.Height = msg.Height - headerHeight - 2
+		d.width, d.height, d.ready = msg.Width, msg.Height, true
+		return d, nil
+
+	case detailLoadMsg:
+		if msg.Generation != d.generation {
+			return d, nil
 		}
-		if d.data != nil {
-			d.viewport.SetContent(d.renderFields())
+		var row json.RawMessage
+		err := msg.Err
+		if err == nil {
+			if len(msg.Result.Rows) == 0 {
+				err = errors.New("empty response")
+			} else {
+				row = msg.Result.Rows[0]
+			}
 		}
+		d.loadDone(row, msg.Result.FetchedAt, err)
 		return d, nil
 
 	case fetch.DetailResultMsg:
 		if msg.Generation != d.generation {
 			return d, nil
 		}
-		d.loading = false
-		if msg.Err != nil {
-			d.err = msg.Err.Error()
-			return d, nil
-		}
-		d.data = msg.Data
-		// Extract name from data if we didn't have it.
-		if d.name == "" && d.entry.Schema.NameField != "" {
-			d.name = component.ExtractName(msg.Data, d.entry.Schema.NameField)
-		}
-		if d.ready {
-			d.viewport.SetContent(d.renderFields())
-		}
+		d.loadDone(msg.Data, d.now(), msg.Err)
 		return d, nil
 
+	case tui.RefreshListMsg:
+		// A write elsewhere (the edit form) changed this object.
+		if d.data == nil || d.deleting || d.deleted {
+			return d, nil
+		}
+		return d, d.loadDetail(true)
+
 	case spinner.TickMsg:
-		if d.loading {
+		if d.loading || d.refreshing || d.assocLoading {
 			var cmd tea.Cmd
 			d.spinner, cmd = d.spinner.Update(msg)
+			d.frame++
 			return d, cmd
 		}
 		return d, nil
@@ -182,6 +297,7 @@ func (d *DetailScreen) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		d.assocLoading = false
 		if msg.Err != nil {
+			d.assocErrV = msg.Err
 			d.assocErr = msg.Err.Error()
 			return d, nil
 		}
@@ -189,8 +305,10 @@ func (d *DetailScreen) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		d.assocTable.Rows = msg.Data
 		d.assocTable.Cursor = 0
 		d.assocTable.Offset = 0
+		cmd := d.resolveAssocNames()
+		d.namesPending = cmd != nil
 		d.enrichAssocRows()
-		return d, d.resolveAssocNames()
+		return d, cmd
 
 	case fetch.AssocNamesResolvedMsg:
 		if msg.Generation != d.assocGen {
@@ -199,6 +317,7 @@ func (d *DetailScreen) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		for id, name := range msg.Names {
 			d.assocNames[id] = name
 		}
+		d.namesPending = false
 		d.enrichAssocRows()
 		return d, nil
 
@@ -206,15 +325,16 @@ func (d *DetailScreen) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if msg.Generation != d.deleteGen {
 			return d, nil
 		}
-		d.confirming = false
+		d.dropConfirm()
 		d.deleting = false
 		if msg.Err != nil {
 			d.err = msg.Err.Error()
 			return d, nil
 		}
-		displayName := d.entry.DisplayName
+		d.deleted = true
+		text := "Deleted " + strings.ToLower(d.kind()) + " " + safe(d.deleteLabel())
 		return d, tea.Batch(
-			func() tea.Msg { return tui.FlashMsg{Text: "Deleted " + displayName} },
+			func() tea.Msg { return tui.FlashMsg{Text: text, Severity: component.Success} },
 			func() tea.Msg { return tui.PopScreenMsg{} },
 			func() tea.Msg { return tui.RefreshListMsg{} },
 		)
@@ -228,46 +348,43 @@ func (d *DetailScreen) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			d.exporting = false // any other key cancels the format prompt
 			return d, nil
 		case d.confirming:
-			d.typeDeleteName(msg)
-			return d, nil
+			return d, d.confirmKey(msg)
 		case d.activeTab == 1:
 			return d, d.handleAssocKeys(msg)
 		}
-		var cmd tea.Cmd
-		d.viewport, cmd = d.viewport.Update(msg)
-		return d, cmd
+		return d, d.scrollFields(msg)
 	}
 
 	return d, nil
 }
 
-// beginDelete opens the guarded typed-name delete prompt. It is the only way
-// to start a delete, and every refusal explains itself.
-func (d *DetailScreen) beginDelete() tea.Cmd {
-	if d.data == nil || !hasVerb(d.entry.Schema.Verbs, "delete") {
+func (d *DetailScreen) scrollFields(msg tea.KeyMsg) tea.Cmd {
+	switch {
+	case key.Matches(msg, tui.NavKeyMap.Top):
+		d.viewport.GotoTop()
+		return nil
+	case key.Matches(msg, tui.NavKeyMap.Bottom):
+		d.viewport.GotoBottom()
 		return nil
 	}
-	plan, _ := json.Marshal(map[string]string{"operation": "delete", "id": d.id})
-	if !writable(d.session) {
-		return writeBlockedFlash(d.session, "")
-	}
-	if !registryWriteAvailable(d.session, d.entry, "delete") {
-		return writeBlockedFlash(d.session, "no authorizable CLI path for delete")
-	}
-	a := session.NewAction(d.entry.WritePath("delete"), []string{d.id}, plan)
-	if err := d.session.Check(a); err != nil {
-		return d.writeBlocked(err)
-	}
-	d.deletePlan = &a
-	d.deleteInput = ""
-	d.deleteTyped = false
-	d.confirming = true
-	return nil
+	var cmd tea.Cmd
+	d.viewport, cmd = d.viewport.Update(msg)
+	return cmd
 }
 
-func (d *DetailScreen) cancelPrompt() tea.Cmd {
-	d.exporting, d.confirming, d.deletePlan = false, false, nil
-	return nil
+// Dispose cancels an in-flight read and closes any open plan.
+func (d *DetailScreen) Dispose() {
+	if d.loadCancel != nil {
+		d.loadCancel()
+	}
+	d.dropConfirm()
+}
+
+func (d *DetailScreen) dropConfirm() {
+	if d.confirm != nil {
+		d.confirm.Invalidate()
+	}
+	d.confirm, d.confirming, d.pending = nil, false, nil
 }
 
 func (d *DetailScreen) deleteLabel() string {
@@ -277,35 +394,108 @@ func (d *DetailScreen) deleteLabel() string {
 	return d.id
 }
 
-// checkName arms the final confirmation once the typed name matches.
-func (d *DetailScreen) checkName() tea.Cmd {
-	if d.deleteInput == d.deleteLabel() {
-		d.deleteTyped = true
-	} else {
-		d.deleteInput = ""
+// deletePhrase is the exact text the operator types: the name as displayed
+// (sanitized, whitespace collapsed), or the ID for an unnamed object.
+func (d *DetailScreen) deletePhrase() string {
+	if p := strings.Join(strings.Fields(safe(d.deleteLabel())), " "); p != "" {
+		return p
 	}
+	return safe(d.id)
+}
+
+// beginDelete opens the delete plan. It is the only way to start a delete and
+// every refusal explains itself. The plan is bound to this object's ID: a
+// confirmation after the screen points elsewhere writes nothing.
+func (d *DetailScreen) beginDelete() tea.Cmd {
+	if d.data == nil || !hasVerb(d.entry.Schema.Verbs, "delete") || d.deleting {
+		return nil
+	}
+	payload, _ := json.Marshal(map[string]string{"operation": "delete", "id": d.id})
+	if !writable(d.session) {
+		return writeBlockedFlash(d.session, "")
+	}
+	if !registryWriteAvailable(d.session, d.entry, "delete") {
+		return writeBlockedFlash(d.session, "no authorizable CLI path for delete")
+	}
+	a := session.NewAction(d.entry.WritePath("delete"), []string{d.id}, payload)
+	if err := d.session.Check(a); err != nil {
+		return d.writeBlocked(err)
+	}
+	// before is only the ID: the object itself is not part of the diff, so
+	// nothing in it (masked or not) can reach the plan.
+	before, _ := json.Marshal(map[string]string{"id": d.id})
+	plan := session.NewPlan(d.session, a, before, d.deletePhrase())
+	d.confirm = component.NewConfirm(d.session, plan, d.runDelete)
+	d.confirm.SetSize(max(d.width, 80), max(d.height-4, 12))
+	d.confirming = true
 	return nil
 }
 
-func (d *DetailScreen) typeDeleteName(msg tea.KeyMsg) {
-	if !d.needsTypedName() {
+// confirmKey hands a key to the open plan and collects what it started.
+func (d *DetailScreen) confirmKey(msg tea.KeyMsg) tea.Cmd {
+	if d.confirm == nil {
+		d.confirming = false
+		return nil
+	}
+	d.ran = false
+	d.confirm.Update(msg)
+	d.confirming = d.confirm.Confirming()
+	if !d.confirming {
+		d.confirm = nil
+	}
+	cmd := d.pending
+	d.pending = nil
+	// The plan closed on y without running: its authorization failed. Say so.
+	if s := strings.ToLower(msg.String()); !d.confirming && !d.ran && s == "y" {
+		return d.writeBlocked(errors.New("the reviewed plan could not be authorized"))
+	}
+	return cmd
+}
+
+// runDelete is the confirmation callback, run only after the plan was
+// authorized for the exact reviewed action.
+func (d *DetailScreen) runDelete(a session.Action) {
+	d.ran = true
+	// The reviewed target is authoritative: refuse if the screen now points elsewhere.
+	if len(a.Targets) != 1 || a.Targets[0] != d.id {
+		d.pending = d.writeBlocked(fmt.Errorf("delete target changed after review; press D to plan again"))
 		return
 	}
-	switch msg.Type {
-	case tea.KeyBackspace:
-		if r := []rune(d.deleteInput); len(r) > 0 {
-			d.deleteInput = string(r[:len(r)-1])
-		}
-	case tea.KeySpace: // terminals send space as KeySpace, not KeyRunes
-		d.deleteInput += " "
-	case tea.KeyRunes:
-		d.deleteInput += string(msg.Runes)
+	auth, err := d.session.Authorize(a)
+	if err != nil {
+		d.pending = d.writeBlocked(err)
+		return
 	}
+	gen := fetch.NextGeneration()
+	s := d.session
+	guard := func() error { return auth.Consume(s, a) }
+	var cmd tea.Cmd
+	switch d.entry.ClientType {
+	case tui.ClientV1:
+		cmd = d.fetcher.DeleteV1(d.entry.Key, d.entry.ListEndpoint, a.Targets[0], gen, guard)
+	case tui.ClientV2:
+		cmd = d.fetcher.DeleteV2(d.entry.Key, d.entry.ListEndpoint, a.Targets[0], gen, guard)
+	}
+	if cmd == nil {
+		d.pending = d.writeBlocked(errors.New("this resource has no delete endpoint"))
+		return
+	}
+	d.deleteGen, d.deleting, d.err = gen, true, ""
+	d.pending = cmd
+}
+
+// typing reports that the open plan still wants the typed name (and so owns
+// every printable key). It reads the plan's own prompt; t43 tests pin the text.
+func (d *DetailScreen) typing() bool {
+	return d.confirming && d.confirm != nil && strings.Contains(d.confirm.View(), "then enter")
 }
 
 func (d *DetailScreen) edit() (tea.Cmd, bool) {
 	if d.data == nil || !hasVerb(d.entry.Schema.Verbs, "update") {
 		return nil, false
+	}
+	if d.deleting {
+		return teach("Delete in progress, wait for it to finish")(), false
 	}
 	if !writable(d.session) {
 		return writeBlockedFlash(d.session, ""), false
@@ -327,6 +517,43 @@ func (d *DetailScreen) cliView() CLIView {
 	return CLIView{Key: d.entry.Key, ID: d.id, Profile: profileOf(d.session)}
 }
 
+// pinScope is the effective session a pin belongs to.
+func (d *DetailScreen) pinScope() config.PinScope {
+	if d.session == nil {
+		return config.PinScope{}
+	}
+	return config.PinScope{Profile: d.session.Profile(), OrgID: d.session.OrgID(), Region: d.session.Hosts().Region}
+}
+
+// pin saves this object as a scoped object pin. Pinning an already pinned
+// object changes nothing (unpin lives on Home). A failed save is an error flash.
+func (d *DetailScreen) pin() tea.Cmd {
+	fail := func(why string) tea.Cmd { return flashCmd("Pin failed: "+safe(why), component.Error) }
+	scope := d.pinScope()
+	if scope.Profile == "" || scope.Region == "" {
+		return fail("no profile and region for this session")
+	}
+	pins, err := detailPinsLoad(scope)
+	if err != nil {
+		return fail(err.Error())
+	}
+	label := strings.Join(strings.Fields(safe(d.deleteLabel())), " ")
+	for len(label) > 200 {
+		label = string([]rune(label)[:len([]rune(label))-1])
+	}
+	p := config.ObjectPin(scope, d.entry.Key, d.id, label)
+	what := strings.ToLower(d.kind()) + " " + safe(d.deleteLabel())
+	for _, e := range pins {
+		if e.ID == p.ID {
+			return flashCmd("Already pinned: "+what, component.Info)
+		}
+	}
+	if err := detailPinsSave(scope, append(pins, p)); err != nil {
+		return fail(err.Error())
+	}
+	return flashCmd("Pinned "+what, component.Success)
+}
+
 func (d *DetailScreen) toggleTab() tea.Cmd {
 	d.activeTab = 1 - d.activeTab
 	if d.activeTab == 1 {
@@ -335,9 +562,39 @@ func (d *DetailScreen) toggleTab() tea.Cmd {
 	return nil
 }
 
+func (d *DetailScreen) toggleAll() tea.Cmd {
+	d.allFields = !d.allFields
+	d.viewport.GotoTop()
+	return nil
+}
+
+func (d *DetailScreen) refresh() tea.Cmd {
+	if d.activeTab == 1 {
+		return d.fetchAssoc()
+	}
+	return d.loadDetail(true)
+}
+
+func (d *DetailScreen) confirmBindings() []binding.Binding {
+	fwd := func(k tea.KeyMsg) func() tea.Cmd { return func() tea.Cmd { return d.confirmKey(k) } }
+	esc := adv(groupAct, 80, "esc", "cancel", []string{"esc"}, fwd(tea.KeyMsg{Type: tea.KeyEsc}), nil)
+	if d.typing() {
+		return []binding.Binding{
+			adv(groupAct, 90, "enter", "check name", []string{"enter"}, fwd(tea.KeyMsg{Type: tea.KeyEnter}), nil),
+			esc,
+		}
+	}
+	return []binding.Binding{
+		adv(groupAct, 90, "y", "delete", []string{"y"}, fwd(keyRune('y')), nil),
+		hid(fwd(keyRune('n')), nil, "n"),
+		esc,
+	}
+}
+
 // Bindings are the actions available in the current tab and mode; the footer,
 // help and key dispatch all read this one list. D never deletes on the
-// Associations tab: that tab's D is the remove-link slot, inert until T-4.3.
+// Associations tab: that tab's D is the remove-link slot, inert until the graph
+// unbind adapter exists (T-4.5); `a` exists only on Fields.
 func (d *DetailScreen) Bindings() []binding.Binding {
 	j := func() tea.Cmd { return d.handleExportKey(keyRune('j')) }
 	J := func() tea.Cmd { return d.handleExportKey(keyRune('J')) }
@@ -346,24 +603,16 @@ func (d *DetailScreen) Bindings() []binding.Binding {
 		return []binding.Binding{
 			adv(groupAct, 90, "j", "json clipboard", []string{"j"}, j, nil),
 			adv(groupAct, 80, "J", "json file", []string{"J"}, J, nil),
-			adv(groupAct, 70, "esc", "cancel", []string{"esc"}, d.cancelPrompt, nil),
-		}
-	case d.confirming && d.needsTypedName():
-		return []binding.Binding{
-			adv(groupAct, 90, "enter", "check name", []string{"enter"}, d.checkName, nil),
-			adv(groupAct, 80, "esc", "cancel", []string{"esc"}, d.cancelPrompt, nil),
+			adv(groupAct, 70, "esc", "cancel", []string{"esc"}, func() tea.Cmd { d.exporting = false; return nil }, nil),
 		}
 	case d.confirming:
-		return []binding.Binding{
-			adv(groupAct, 90, "y", "delete", []string{"y"}, d.executeDelete, nil),
-			adv(groupAct, 80, "esc", "cancel", []string{"esc"}, d.cancelPrompt, nil),
-		}
+		return d.confirmBindings()
 	}
 	loaded := d.data != nil
 	fields := d.activeTab == 0
 	canEdit := loaded && hasVerb(d.entry.Schema.Verbs, "update")
 	canDelete := loaded && hasVerb(d.entry.Schema.Verbs, "delete")
-	editOK := canEdit && registryWriteAvailable(d.session, d.entry, "update")
+	editOK := canEdit && !d.deleting && registryWriteAvailable(d.session, d.entry, "update")
 	deleteOK := canDelete && registryWriteAvailable(d.session, d.entry, "delete")
 	edit := func() tea.Cmd { c, _ := d.edit(); return c }
 	editAlias := func() tea.Cmd {
@@ -379,13 +628,23 @@ func (d *DetailScreen) Bindings() []binding.Binding {
 	if !fields {
 		tabDesc = "fields"
 	}
-	// While a delete is in flight, esc and D only explain; the result must land.
+	// On Fields, tab is the only navigation: a one-entry group would cost the
+	// help modal a header and a blank line, so it joins Actions there.
+	tabGroup := groupAct
+	if !fields {
+		tabGroup = groupNav
+	}
+	refreshDesc := "refresh"
+	if d.loadErr != nil {
+		refreshDesc = "retry"
+	}
+	// While a delete is in flight, back, delete and edit only explain; the result must land.
 	inflight := teach("Delete in progress, wait for it to finish")
 	bs := []binding.Binding{
 		hid(popCmd, func() bool { return !d.deleting }, "esc"),
-		hid(inflight, func() bool { return d.deleting }, "esc", "D"),
+		hid(inflight, func() bool { return d.deleting }, "esc", "D", "e", "E"),
 		hid(teach("Delete moved to D"), nil, "d"),
-		adv(groupNav, 85, "tab", tabDesc, []string{"tab"}, d.toggleTab, func() bool { return len(d.assocTargets) > 0 && loaded }),
+		adv(tabGroup, 85, "tab", tabDesc, []string{"tab"}, d.toggleTab, func() bool { return len(d.assocTargets) > 0 && loaded }),
 	}
 	if fields {
 		bs = append(bs,
@@ -412,20 +671,17 @@ func (d *DetailScreen) Bindings() []binding.Binding {
 		}, nil, "c"),
 		adv(groupAct, 7, "Y", "copy CLI", []string{"Y"}, func() tea.Cmd { return copyCLI(cli) }, func() bool { return loaded && cliOK }),
 		adv(groupAct, 8, "ctrl+e", "export", []string{"ctrl+e"}, func() tea.Cmd { d.exporting = true; return nil }, func() bool { return loaded }),
-		adv(groupAct, 6, "r", "refresh", []string{"r"}, func() tea.Cmd {
-			if d.activeTab == 1 {
-				return d.fetchAssoc()
-			}
-			return d.fetchDetail()
-		}, nil),
-		adv(groupAct, 5, "a", "all fields", []string{"a"}, func() tea.Cmd {
-			d.allFields = !d.allFields
-			if d.data != nil && d.ready {
-				d.viewport.SetContent(d.renderFields())
-			}
-			return nil
-		}, func() bool { return fields && loaded }),
+		adv(groupAct, 9, "b", "pin", []string{"b"}, d.pin, func() bool { return loaded }),
+		adv(groupAct, 6, "r", refreshDesc, []string{"r"}, d.refresh, nil),
 	)
+	if fields {
+		allDesc := "all fields"
+		if d.allFields {
+			allDesc = "fewer fields"
+		}
+		bs = append(bs, adv(groupAct, 5, "a", allDesc, []string{"a"}, d.toggleAll,
+			func() bool { return loaded && (d.extraFields > 0 || d.allFields) }))
+	}
 	switch d.entry.Key {
 	case "workflow-templates":
 		bs = append(bs,
@@ -433,6 +689,9 @@ func (d *DetailScreen) Bindings() []binding.Binding {
 			hid(d.newFromTemplate, func() bool { return !(loaded && writable(d.session)) }, "n"))
 	case "ad":
 		bs = append(bs, adv(groupNav, 74, "t", "translation rules", []string{"t"}, d.translationRules, func() bool { return loaded && d.id != "" }))
+	}
+	if loaded {
+		bs = append(bs, providerBindings(d.session, DetailObject{ResourceKey: d.entry.Key, ID: d.id, Name: d.name, Data: d.data}, bs)...)
 	}
 	return bs
 }
@@ -465,172 +724,43 @@ func (d *DetailScreen) translationRules() tea.Cmd {
 }
 
 // Busy lights the header activity indicator while a read or a delete is in flight.
-func (d *DetailScreen) Busy() bool { return d.loading || d.assocLoading || d.deleting }
+func (d *DetailScreen) Busy() bool { return d.loading || d.refreshing || d.assocLoading || d.deleting }
 
 // SafeToLeave is false only while a delete is in flight; leaving mid-read just
 // drops the stale result.
 func (d *DetailScreen) SafeToLeave() bool { return !d.deleting }
 
-func (d *DetailScreen) renderFields() string {
-	if d.data == nil {
-		return ""
-	}
-
-	var obj map[string]json.RawMessage
-	if err := json.Unmarshal(d.data, &obj); err != nil {
-		return style.Error.Render("Failed to parse resource data")
-	}
-
-	// Determine which fields to show.
-	var fieldNames []string
-	if d.allFields {
-		for k := range obj {
-			fieldNames = append(fieldNames, k)
-		}
-		sort.Strings(fieldNames)
-	} else {
-		// Show default fields first, then remaining fields.
-		seen := make(map[string]bool)
-		for _, f := range d.entry.Schema.DefaultFields {
-			if _, ok := obj[f]; ok {
-				fieldNames = append(fieldNames, f)
-				seen[f] = true
-			}
-		}
-		// Add remaining fields.
-		var remaining []string
-		for k := range obj {
-			if !seen[k] {
-				remaining = append(remaining, k)
-			}
-		}
-		sort.Strings(remaining)
-		fieldNames = append(fieldNames, remaining...)
-	}
-
-	var sb strings.Builder
-	maxKeyLen := 0
-	for _, k := range fieldNames {
-		if len(k) > maxKeyLen {
-			maxKeyLen = len(k)
-		}
-	}
-
-	for _, k := range fieldNames {
-		v := obj[k]
-		keyStr := style.FieldKey.Render(fmt.Sprintf("%-*s", maxKeyLen, k))
-		val := formatDetailValue(v)
-		sb.WriteString(keyStr + "  " + style.FieldValue.Render(val) + "\n")
-	}
-
-	return sb.String()
-}
-
-// formatDetailValue formats a JSON value for the detail view.
-func formatDetailValue(v json.RawMessage) string {
-	if len(v) == 0 || string(v) == "null" {
-		return "-"
-	}
-
-	// Try string.
-	var s string
-	if err := json.Unmarshal(v, &s); err == nil {
-		return s
-	}
-
-	// Try bool.
-	var b bool
-	if err := json.Unmarshal(v, &b); err == nil {
-		if b {
-			return "true"
-		}
-		return "false"
-	}
-
-	// Try number.
-	var n json.Number
-	if err := json.Unmarshal(v, &n); err == nil {
-		return n.String()
-	}
-
-	// Complex value — pretty print.
-	var pretty json.RawMessage
-	if err := json.Unmarshal(v, &pretty); err == nil {
-		formatted, err := json.MarshalIndent(pretty, "  ", "  ")
-		if err == nil {
-			return string(formatted)
-		}
-	}
-
-	return string(v)
-}
-
 func (d *DetailScreen) writeBlocked(err error) tea.Cmd {
-	return writeBlockedFlash(d.session, err.Error())
+	return writeBlockedFlash(d.session, safe(err.Error()))
 }
 
 // Confirming reports a delete or export prompt, which owns the next key.
 func (d *DetailScreen) Confirming() bool { return d.confirming || d.exporting }
 
-// TextInputActive is true while the delete prompt takes a typed name, so q and
+// TextInputActive is true while the delete plan takes a typed name, so q and
 // ? are part of the name rather than quit and help.
-func (d *DetailScreen) TextInputActive() bool { return d.confirming && d.needsTypedName() }
-
-func (d *DetailScreen) needsTypedName() bool {
-	return (d.entry.Key == "users" || d.entry.Key == "devices") && !d.deleteTyped
-}
-
-// executeDelete sends the async delete command via the fetcher.
-func (d *DetailScreen) executeDelete() tea.Cmd {
-	if !d.confirming || d.deletePlan == nil || ((d.entry.Key == "users" || d.entry.Key == "devices") && !d.deleteTyped) {
-		return nil
-	}
-	a := *d.deletePlan
-	d.confirming = false
-	d.deletePlan = nil
-	// The reviewed target is authoritative: refuse if the screen now points elsewhere.
-	if len(a.Targets) != 1 || a.Targets[0] != d.id {
-		return d.writeBlocked(fmt.Errorf("delete target changed after review; press D to plan again"))
-	}
-	auth, err := d.session.Authorize(a)
-	if err != nil {
-		return d.writeBlocked(err)
-	}
-	d.deleteGen = fetch.NextGeneration()
-	d.deleting = true
-	gen := d.deleteGen
-	s := d.session
-	guard := func() error { return auth.Consume(s, a) }
-	switch d.entry.ClientType {
-	case tui.ClientV1:
-		return d.fetcher.DeleteV1(d.entry.Key, d.entry.ListEndpoint, a.Targets[0], gen, guard)
-	case tui.ClientV2:
-		return d.fetcher.DeleteV2(d.entry.Key, d.entry.ListEndpoint, a.Targets[0], gen, guard)
-	default:
-		return nil
-	}
-}
+func (d *DetailScreen) TextInputActive() bool { return d.typing() }
 
 func (d *DetailScreen) handleExportKey(msg tea.KeyMsg) tea.Cmd {
 	d.exporting = false
+	var flash string
+	var err error
 	switch msg.String() {
 	case "j":
-		flash, err := exportSingleToClipboard(d.data)
-		if err != nil {
-			return func() tea.Msg { return tui.FlashMsg{Text: "Export error: " + err.Error()} }
-		}
-		return func() tea.Msg { return tui.FlashMsg{Text: flash} }
+		flash, err = exportSingleToClipboard(d.data)
 	case "J":
-		flash, err := exportSingleToFile(d.data, d.entry.Key, "json")
-		if err != nil {
-			return func() tea.Msg { return tui.FlashMsg{Text: "Export error: " + err.Error()} }
-		}
-		return func() tea.Msg { return tui.FlashMsg{Text: flash} }
+		flash, err = exportSingleToFile(d.data, d.entry.Key, "json")
+	default:
+		return nil
 	}
-	return nil
+	if err != nil {
+		return flashCmd("Export error: "+safe(err.Error()), component.Error)
+	}
+	return flashCmd(safe(flash), component.Info)
 }
 
 func (d *DetailScreen) handleAssocKeys(msg tea.KeyMsg) tea.Cmd {
+	page := max(1, d.assocTable.Height-1)
 	switch {
 	case key.Matches(msg, tui.NavKeyMap.Up):
 		d.assocTable.MoveCursor(-1)
@@ -640,311 +770,16 @@ func (d *DetailScreen) handleAssocKeys(msg tea.KeyMsg) tea.Cmd {
 		d.assocTable.GoToTop()
 	case key.Matches(msg, tui.NavKeyMap.Bottom):
 		d.assocTable.GoToBottom()
+	case msg.String() == "pgup":
+		d.assocTable.MoveCursor(-page)
+	case msg.String() == "pgdown":
+		d.assocTable.MoveCursor(page)
 	}
 	return nil
 }
 
-// openAssocDetail navigates from an association row to that resource's detail screen.
-func (d *DetailScreen) openAssocDetail() tea.Cmd {
-	row := d.assocTable.SelectedRow()
-	if row == nil {
-		return nil
-	}
-
-	assocID := component.ExtractID(row, "id")
-	if assocID == "" {
-		return nil
-	}
-
-	assocType := component.ExtractName(row, "type")
-	registryKey := tui.RegistryKeyForGraphType(assocType)
-	if registryKey == "" {
-		return nil
-	}
-
-	targetEntry, ok := tui.RegistryByKey()[registryKey]
-	if !ok {
-		return nil
-	}
-
-	return func() tea.Msg {
-		return tui.PushScreenMsg{
-			Screen: NewDetailScreen(targetEntry, assocID, ""),
-		}
-	}
-}
-
-// resolveAssocNames builds name-resolution requests for association rows with unknown names.
-func (d *DetailScreen) resolveAssocNames() tea.Cmd {
-	rows := d.assocTable.Rows
-	if len(rows) == 0 {
-		return nil
-	}
-
-	seen := make(map[string]bool)
-	var reqs []fetch.AssocNameReq
-	registry := tui.RegistryByKey()
-
-	for _, row := range rows {
-		id := component.ExtractID(row, "id")
-		typ := component.ExtractName(row, "type")
-		if id == "" || typ == "" || seen[id] || d.assocNames[id] != "" {
-			continue
-		}
-		seen[id] = true
-
-		regKey := tui.RegistryKeyForGraphType(typ)
-		entry, ok := registry[regKey]
-		if !ok || entry.Schema.NameField == "" {
-			continue
-		}
-
-		reqs = append(reqs, fetch.AssocNameReq{
-			ID:        id,
-			V1:        entry.ClientType == tui.ClientV1,
-			Endpoint:  entry.ListEndpoint,
-			NameField: entry.Schema.NameField,
-		})
-	}
-
-	if len(reqs) == 0 {
-		return nil
-	}
-	return d.fetcher.ResolveAssocNames(reqs, d.assocGen)
-}
-
-// enrichAssocRows injects resolved names into the current association table rows.
-func (d *DetailScreen) enrichAssocRows() {
-	hasName := false
-	enriched := make([]json.RawMessage, len(d.assocTable.Rows))
-	for i, row := range d.assocTable.Rows {
-		id := component.ExtractID(row, "id")
-		name, ok := d.assocNames[id]
-		if !ok || name == "" {
-			enriched[i] = row
-			continue
-		}
-		hasName = true
-		var obj map[string]json.RawMessage
-		if err := json.Unmarshal(row, &obj); err != nil {
-			enriched[i] = row
-			continue
-		}
-		nameBytes, _ := json.Marshal(name)
-		obj["name"] = nameBytes
-		enriched[i], _ = json.Marshal(obj)
-	}
-	d.assocTable.Rows = enriched
-	if hasName {
-		d.assocTable.Columns = []string{"type", "name", "id"}
-	} else {
-		d.assocTable.Columns = []string{"type", "id"}
-	}
-}
-
-func (d *DetailScreen) cycleTarget(delta int) tea.Cmd {
-	if len(d.assocTargets) == 0 {
-		return nil
-	}
-	d.assocTargetIdx += delta
-	if d.assocTargetIdx < 0 {
-		d.assocTargetIdx = len(d.assocTargets) - 1
-	}
-	if d.assocTargetIdx >= len(d.assocTargets) {
-		d.assocTargetIdx = 0
-	}
-	return d.fetchAssocIfNeeded()
-}
-
-func (d *DetailScreen) fetchAssocIfNeeded() tea.Cmd {
-	if len(d.assocTargets) == 0 {
-		return nil
-	}
-	target := d.assocTargets[d.assocTargetIdx]
-	if data, ok := d.assocData[target]; ok {
-		d.assocTable.Rows = data
-		d.assocTable.Cursor = 0
-		d.assocTable.Offset = 0
-		d.assocErr = ""
-		d.enrichAssocRows()
-		return nil
-	}
-	return d.fetchAssoc()
-}
-
-func (d *DetailScreen) fetchAssoc() tea.Cmd {
-	if len(d.assocTargets) == 0 || d.entry.GraphSourceType == "" {
-		return nil
-	}
-	target := d.assocTargets[d.assocTargetIdx]
-	graphEP := tui.GraphEndpoint(d.entry.GraphSourceType)
-	if graphEP == "" {
-		return nil
-	}
-	d.assocLoading = true
-	d.assocErr = ""
-	d.assocGen = fetch.NextGeneration()
-	gen := d.assocGen
-
-	// Group members use dedicated membership endpoints, not graph associations.
-	memberTarget := tui.MembershipTarget(d.entry.GraphSourceType)
-	if memberTarget != "" && target == memberTarget {
-		memberEP := tui.MembershipEndpoint(d.entry.GraphSourceType)
-		return tea.Batch(
-			d.spinner.Tick,
-			d.fetcher.FetchMembership(d.entry.Key, memberEP, d.id, memberTarget, gen),
-		)
-	}
-
-	// Non-group resources use /memberof to discover parent groups (e.g. user→user_group).
-	// The V2 graph associations API does not support these target types.
-	memberOfTarget := tui.MemberOfTarget(d.entry.GraphSourceType)
-	if memberOfTarget != "" && target == memberOfTarget {
-		return tea.Batch(
-			d.spinner.Tick,
-			d.fetcher.FetchMemberOf(d.entry.Key, graphEP, d.id, target, gen),
-		)
-	}
-
-	return tea.Batch(
-		d.spinner.Tick,
-		d.fetcher.FetchAssociations(d.entry.Key, graphEP, d.id, target, gen),
-	)
-}
-
 // HelpKeys is the footer projection of Bindings ("key:action" pairs).
 func (d *DetailScreen) HelpKeys() string { return hints(d.Bindings()) }
-
-func (d *DetailScreen) View() string {
-	var sb strings.Builder
-
-	title := d.entry.DisplayName
-	if d.name != "" {
-		title += " / " + d.name
-	} else {
-		title += " / " + d.id
-	}
-	sb.WriteString(style.Subtitle.Render(title))
-	sb.WriteString("\n")
-	sb.WriteString("\n")
-
-	if d.loading {
-		sb.WriteString(d.spinner.View())
-		sb.WriteString(" Loading...")
-		sb.WriteString("\n")
-		return sb.String()
-	}
-
-	if d.err != "" {
-		sb.WriteString(style.Error.Render("Error: " + d.err))
-		sb.WriteString("\n")
-		return sb.String()
-	}
-
-	if d.data == nil {
-		sb.WriteString(style.DimRow.Render("  No data"))
-		sb.WriteString("\n")
-		return sb.String()
-	}
-
-	// Show tab header if associations are available.
-	if len(d.assocTargets) > 0 {
-		fieldsTab := " Fields "
-		assocTab := " Associations "
-		if d.activeTab == 0 {
-			fieldsTab = style.BreadcrumbActive.Render("[Fields]")
-			assocTab = style.Breadcrumb.Render(" Associations ")
-		} else {
-			fieldsTab = style.Breadcrumb.Render(" Fields ")
-			assocTab = style.BreadcrumbActive.Render("[Associations]")
-		}
-		sb.WriteString(fieldsTab + "  " + assocTab)
-		sb.WriteString("\n\n")
-	}
-
-	if d.activeTab == 0 {
-		if d.ready {
-			d.viewport.Height = d.height - 5
-			if len(d.assocTargets) > 0 {
-				d.viewport.Height -= 2
-			}
-			if d.Confirming() {
-				d.viewport.Height -= 2
-			}
-			if d.viewport.Height < 1 {
-				d.viewport.Height = 1
-			}
-			sb.WriteString(d.viewport.View())
-			sb.WriteString("\n")
-		} else {
-			sb.WriteString(d.renderFields())
-		}
-	} else {
-		sb.WriteString(d.renderAssociations())
-	}
-
-	if d.confirming {
-		label := d.deleteLabel()
-		prompt := fmt.Sprintf("Delete %q? y: confirm  esc: cancel", label)
-		if d.needsTypedName() {
-			prompt = fmt.Sprintf("Delete %q: type name and enter: %s", label, d.deleteInput)
-		}
-		sb.WriteString(style.Error.Render(prompt))
-		sb.WriteString("\n")
-	} else if d.exporting {
-		sb.WriteString(style.Help.Render("Export: [j]son clipboard  [J]son file  [esc] cancel"))
-		sb.WriteString("\n")
-	}
-
-	return sb.String()
-}
-
-func (d *DetailScreen) renderAssociations() string {
-	var sb strings.Builder
-
-	// Target type selector.
-	for i, target := range d.assocTargets {
-		label := tui.AssocTargetLabel(target)
-		if i == d.assocTargetIdx {
-			label = style.FilterChip.Render(label)
-		} else {
-			label = style.DimRow.Render(label)
-		}
-		sb.WriteString(label + "  ")
-	}
-	sb.WriteString("\n")
-	sb.WriteString(style.Help.Render("h/l: change target type"))
-	sb.WriteString("\n\n")
-
-	if d.assocLoading {
-		sb.WriteString(d.spinner.View())
-		sb.WriteString(" Loading associations...")
-		sb.WriteString("\n")
-		return sb.String()
-	}
-
-	if d.assocErr != "" {
-		sb.WriteString(style.Error.Render("Error: " + d.assocErr))
-		sb.WriteString("\n")
-		return sb.String()
-	}
-
-	if len(d.assocTable.Rows) == 0 {
-		sb.WriteString(style.DimRow.Render("  No associations"))
-		sb.WriteString("\n")
-		return sb.String()
-	}
-
-	d.assocTable.Width = d.width
-	d.assocTable.Height = d.height - 14
-	if d.Confirming() {
-		d.assocTable.Height -= 2
-	}
-	sb.WriteString(d.assocTable.View())
-	sb.WriteString("\n")
-
-	return sb.String()
-}
 
 // adTranslationRulesEntry synthesizes the list entry for one AD instance's
 // translation rules. The endpoint is parameterized by the parent's ID, which
