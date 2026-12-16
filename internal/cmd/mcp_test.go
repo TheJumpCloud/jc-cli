@@ -412,3 +412,52 @@ func TestApplyProfileRole_ReadOnlyProfileRejectsExplicitFalse(t *testing.T) {
 		t.Errorf("on error, warning should be empty; got %q", warn)
 	}
 }
+
+func TestMcpToolsCmd_ReadOnlyHidesWriteTools(t *testing.T) {
+	list := func(args ...string) (string, string) {
+		rootCmd := NewRootCmd()
+		rootCmd.SetArgs(append([]string{"mcp", "tools"}, args...))
+		var stdout, stderr bytes.Buffer
+		rootCmd.SetOut(&stdout)
+		rootCmd.SetErr(&stderr)
+		if err := rootCmd.Execute(); err != nil {
+			t.Fatalf("mcp tools %v: %v", args, err)
+		}
+		return stdout.String(), stderr.String()
+	}
+	lines := func(s string) map[string]bool {
+		m := map[string]bool{}
+		for _, l := range strings.Fields(s) {
+			m[l] = true
+		}
+		return m
+	}
+
+	full, _ := list()
+	ro, footer := list("--read-only")
+	fullSet, roSet := lines(full), lines(ro)
+	for _, n := range []string{"agent_delete", "agent_suspend", "apple_mdm_device_erase", "apple_mdm_device_lock", "ad_translation_rules_create", "recipe_run"} {
+		if !fullSet[n] {
+			t.Errorf("%s missing from the normal list", n)
+		}
+		if roSet[n] {
+			t.Errorf("%s listed with --read-only", n)
+		}
+	}
+	if !roSet["users_list"] || !roSet["devices_list"] {
+		t.Error("read tools must stay listed with --read-only")
+	}
+	if !strings.Contains(footer, "tools") {
+		t.Errorf("expected count footer, got %q", footer)
+	}
+}
+
+func TestMcpServeCmd_ReadOnlyHelpSaysWritesHidden(t *testing.T) {
+	cmd, _, err := NewRootCmd().Find([]string{"mcp", "serve"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if usage := cmd.Flags().Lookup("read-only").Usage; !strings.Contains(usage, "hidden") {
+		t.Errorf("--read-only help should say write tools are hidden: %q", usage)
+	}
+}
