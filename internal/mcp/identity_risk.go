@@ -134,6 +134,13 @@ func (s *Server) registerIdentityRiskTools() {
 
 	addTypedTool(s, "identity_risk_event_resolve", "Close a risk detection, recording whether the access turned out to be legitimate. THIS CANNOT BE UNDONE: once a detection is resolved the API refuses every further change to it, including reopening it, so this is closer to a delete than to an edit. Returns a plan unless execute is true. The notes are the only record of the judgement made and cannot be edited afterwards, so say why. Read the detection with identity_risk_event_get first — resolving one without looking at it destroys the signal it carries.",
 		func(ctx context.Context, req *mcp.CallToolRequest, args riskEventResolveInput) (*mcp.CallToolResult, any, error) {
+			// Read-only mode hides this tool (readonly_tools.go); this is the
+			// second line of defence. Before JCCLI-15 it was the only write
+			// tool with no read-only check, so --read-only did not stop an
+			// irreversible resolve.
+			if res := s.refuseReadOnly("identity_risk_event_resolve", args.Execute); res != nil {
+				return res, nil, nil
+			}
 			if !identityrisk.IsObjectID(args.ObjectID) {
 				return errorResult(identityrisk.ErrNotObjectID("detection", args.ObjectID).Error()), nil, nil
 			}

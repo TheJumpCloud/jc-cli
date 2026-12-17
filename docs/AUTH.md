@@ -119,7 +119,7 @@ Four mechanisms, none of them authorization in the usual sense:
 |---|---|---|
 | **TTY confirmation** | CLI | Prompts before destructive ops in interactive sessions; bypassed by `--force` or non-TTY stdin. |
 | **`execute: true` flag** | MCP | Destructive MCP tools default to a plan response; only fire the underlying API call when `execute: true` is in the input. |
-| **MCP read-only mode** | MCP server | When `--read-only` (or `mcp.read_only: true`) is set, all destructive tool handlers reject invocation with `"server is in read-only mode"`. |
+| **MCP read-only mode** | MCP server | When `--read-only` (or `mcp.read_only: true`, or a read-only profile) is set, write tools are not registered: they don't appear in `ListTools`, and a call to one by name is refused with `"server is in read-only mode"`. |
 | **MCP tool allow/block lists** | MCP server | Tools matching `mcp.blocked_tools` or not matching `mcp.allowed_tools` are not registered, so they don't appear in `ListTools` and direct calls fail with "tool not found". |
 
 These provide defense-in-depth and operator hygiene. They don't authenticate the operator and they don't replace JumpCloud's RBAC.
@@ -317,7 +317,9 @@ This is the cheapest defense-in-depth measure for MCP deployments. Pair it with 
 jc mcp serve --read-only
 ```
 
-When the server is read-only, every destructive tool handler short-circuits with an error response *before* calling the JumpCloud API (`internal/mcp/tools.go`, e.g. `if s.readOnly { return errorResult("server is in read-only mode"), nil, nil }`). The tools remain registered (and visible in `ListTools`) so agents can still discover the surface, but invocations are rejected.
+When the server is read-only, only tools that read are registered, so an agent is never offered a write tool. Which tools write is one list, `internal/mcp/readonly_tools.go`, and it fails closed: a tool not classified as a read is hidden, and a test fails until someone classifies it. A call to a hidden write tool by name is refused with `"server is in read-only mode"` before it reaches a handler, and each write handler also keeps its own read-only check as a second line of defence.
+
+Plan previews of writes (`execute` omitted) are not available in read-only mode; use a server without `--read-only` to see one. `jc mcp tools --read-only` prints exactly the tools a read-only server offers.
 
 Read-only is the recommended default for any MCP deployment that doesn't explicitly need mutation tools.
 

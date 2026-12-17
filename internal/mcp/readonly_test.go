@@ -29,7 +29,9 @@ func (f *fakeAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	f.reqs = append(f.reqs, apiRequest{r.Method, r.URL.Path})
 	f.mu.Unlock()
 	w.Header().Set("Content-Type", "application/json")
-	_, _ = w.Write([]byte(`{"id":"000000000000000000000001","results":[],"totalCount":0}`))
+	// isActive and isPam get Password Vault and Privileged Access tools past their
+	// activation check, so they reach their real endpoints in these tests.
+	_, _ = w.Write([]byte(`{"id":"000000000000000000000001","results":[],"totalCount":0,"isActive":true,"isPam":true,"isPwm":true}`))
 }
 
 func (f *fakeAPI) take() []apiRequest {
@@ -100,6 +102,10 @@ var readPostEndpoints = map[string]string{
 	"POST /insights/directory/v1/events/interval": "Directory Insights histogram",
 	// Asks the SIEM data-export API to test the connection; changes nothing.
 	"POST /data-export/v2/siem/connection-test": "SIEM connection test",
+	// Identity Risk factors timeline: a query with the window in the body.
+	"POST /api/v2/identityrisk/factors-timeline": "Identity Risk timeline query",
+	// Shows what translation rules WOULD produce for a user; stores nothing.
+	"POST /api/v2/activedirectories/translation-rules/preview": "AD translation rules preview",
 }
 
 // readOnlyViolations builds a server with ReadOnly set, lists its tools and
@@ -129,7 +135,14 @@ func readOnlyViolations(t *testing.T, extra func(*Server)) (listed []string, vio
 		}
 		listed = append(listed, tool.Name)
 		api.take()
-		_, _ = cs.CallTool(ctx, &mcp.CallToolParams{Name: tool.Name, Arguments: minimalArgs(tool.InputSchema)})
+		res, err := cs.CallTool(ctx, &mcp.CallToolParams{Name: tool.Name, Arguments: minimalArgs(tool.InputSchema)})
+		// A listed tool that answers with a read-only refusal is a write that
+		// was classified as a read: its own handler gate stopped the request,
+		// so the API check below would never see it. This is what catches a
+		// misclassified gated write tool (most write tools have such a gate).
+		if err == nil && res != nil && res.IsError && strings.Contains(callResultText(res), "read-only mode") {
+			violations = append(violations, fmt.Sprintf("%s is listed in read-only mode but refuses as a write (classify it in writeTools)", tool.Name))
+		}
 		for _, r := range api.take() {
 			if r.Method == http.MethodGet {
 				continue
@@ -338,5 +351,85 @@ func TestReadOnly_RecipeRunnerPayloadFlagsReadOnly(t *testing.T) {
 	}
 	if !strings.Contains(recipeRunnerHTML, "read-only mode") {
 		t.Error("recipe runner should explain that runs are disabled in read-only mode")
+	}
+}
+
+// callResultText joins the text content of a tool result.
+func callResultText(res *mcp.CallToolResult) string {
+	var b strings.Builder
+	for _, c := range res.Content {
+		if tc, ok := c.(*mcp.TextContent); ok {
+			b.WriteString(tc.Text)
+		}
+	}
+	return b.String()
+}
+
+// The per-handler read-only checks are the second line of defence: if every
+// write tool were misclassified as a read, read-only mode would list them all,
+// and only those checks would stand between a call and the API. Then no tool
+// may actually send a write; refusing is the expected outcome.
+func TestReadOnly_HandlerGatesHoldIfEveryWriteIsMisclassified(t *testing.T) {
+	moved := map[string]bool{}
+	for n := range writeTools {
+		moved[n] = true
+	}
+	for n := range moved {
+		readTools[n] = true
+		delete(writeTools, n)
+	}
+	t.Cleanup(func() {
+		for n := range moved {
+			delete(readTools, n)
+			writeTools[n] = true
+		}
+	})
+	_, violations := readOnlyViolations(t, nil)
+	var sent []string
+	for _, v := range violations {
+		if strings.Contains(v, " sent ") {
+			sent = append(sent, v)
+		}
+	}
+	if len(sent) > 0 {
+		t.Fatalf("write tools with no read-only check of their own:\n%s", strings.Join(sent, "\n"))
+	}
+}
+
+// identity_risk_event_resolve and commands_trigger had no read-only check of
+// their own before JCCLI-15 (the misclassification test above found
+// commands_trigger; the resolve tool's argument validation hides it from that
+// test). Each must refuse on its own if it is ever listed in read-only mode.
+func TestReadOnly_PreviouslyUngatedWritesRefuseOnTheirOwn(t *testing.T) {
+	cases := map[string]map[string]any{
+		"identity_risk_event_resolve": {"object_id": "000000000000000000000001", "status": "resolved", "state": "legitimate", "notes": "x", "execute": true},
+		"commands_trigger":            {"trigger_name": "t", "execute": true},
+	}
+	for name, args := range cases {
+		t.Run(name, func(t *testing.T) {
+			readTools[name] = true
+			delete(writeTools, name)
+			t.Cleanup(func() { delete(readTools, name); writeTools[name] = true })
+
+			setupTest(t)
+			api := &fakeAPI{}
+			ts := httptest.NewServer(api)
+			t.Cleanup(ts.Close)
+			overrideV1ClientForTest(t, ts.URL)
+			overrideV2ClientForTest(t, ts.URL)
+			_, cs := connectTestServer(t, Options{ReadOnly: true})
+			res, err := cs.CallTool(context.Background(), &mcp.CallToolParams{Name: name, Arguments: args})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !res.IsError || !strings.Contains(callResultText(res), "read-only mode") {
+				t.Errorf("want a read-only refusal, got %q", callResultText(res))
+			}
+			for _, r := range api.take() {
+				if r.Method != http.MethodGet {
+					t.Errorf("sent %s %s", r.Method, r.Path)
+				}
+			}
+		})
 	}
 }

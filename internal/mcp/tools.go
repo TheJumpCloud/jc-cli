@@ -1948,6 +1948,13 @@ func (s *Server) registerCommandTools() {
 
 	addTypedTool(s, "commands_trigger", "Fire a command trigger by name. Triggers run pre-configured commands without needing a command ID.",
 		func(ctx context.Context, req *mcp.CallToolRequest, args commandTriggerInput) (*mcp.CallToolResult, any, error) {
+			// Read-only mode hides this tool (readonly_tools.go); this is the
+			// second line of defence. Before JCCLI-15 it had no read-only
+			// check, so --read-only did not stop a trigger from running
+			// commands on devices.
+			if res := s.refuseReadOnly("commands_trigger", args.Execute); res != nil {
+				return res, nil, nil
+			}
 			client, err := newV1ClientFunc()
 			if err != nil {
 				return errorResult(fmt.Sprintf("creating API client: %v", err)), nil, nil

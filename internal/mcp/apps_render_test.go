@@ -720,3 +720,26 @@ await h.wait(5);
 	}
 	mustNotShow(t, r, "error", "Run failed")
 }
+
+// JCCLI-15 AC9: in a read-only server recipe_run is not listed, so the runner
+// says runs are disabled, keeps Plan and Run locked, and never calls the tool,
+// even while the user is on a recipe's form.
+func TestRecipeRunnerRender_ReadOnlyDisablesRuns(t *testing.T) {
+	scenario := `
+h.byId["recipe-grid"].children[0].on.click();
+let called = false;
+h.setCallTool(() => { called = true; return Promise.reject(new Error("unexpected call")); });
+if (!h.byId["action-plan"].disabled) throw new Error("Plan is enabled in read-only mode");
+if (!h.byId["action-execute"].disabled) throw new Error("Run is enabled in read-only mode");
+h.click("action-plan");
+h.click("action-execute");
+await h.wait(5);
+if (called) throw new Error("the page called recipe_run in read-only mode");
+`
+	ro := map[string]any{"recipes": recipeListFixture["recipes"], "read_only": true}
+	r := renderAppScenario(t, recipeRunnerHTML, scenario, ro)
+	mustShow(t, r, "warnings", "Recipe runs are disabled", "read-only mode")
+	if e := r["error"]; e.Visible {
+		t.Errorf("page shows an error: %q", e.Text)
+	}
+}
