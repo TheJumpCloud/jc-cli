@@ -263,6 +263,7 @@
 
   // Application state. Three screens: list → form → result.
   var allRecipes = [];
+  var serverReadOnly = false;
   var selectedRecipe = null;
   var inputElements = {}; // param name → input element, refreshed per recipe
 
@@ -508,8 +509,8 @@
   // Lock the form actions while a tool call is in flight so the operator
   // can't double-fire Plan/Run during the Touch ID round trip.
   function setBusy(busy) {
-    document.getElementById("action-plan").disabled    = busy;
-    document.getElementById("action-execute").disabled = busy;
+    document.getElementById("action-plan").disabled    = busy || serverReadOnly;
+    document.getElementById("action-execute").disabled = busy || serverReadOnly;
   }
 
   function resetResultView(titleText) {
@@ -522,7 +523,7 @@
   }
 
   function runPlan() {
-    if (!selectedRecipe) return;
+    if (!selectedRecipe || serverReadOnly) return;
     clearError(); setBusy(true);
     resetResultView("Plan preview — " + selectedRecipe.name);
 
@@ -544,7 +545,7 @@
   }
 
   function runExecute() {
-    if (!selectedRecipe) return;
+    if (!selectedRecipe || serverReadOnly) return;
     clearError(); setBusy(true);
     var ran = selectedRecipe;
     var title = "Run — " + ran.name;
@@ -606,9 +607,16 @@
     document.getElementById("content").style.display = "";
     clearError();
 
+    serverReadOnly = !!data.read_only;
+    setBusy(false);
     var warn = document.getElementById("warnings");
-    if (data.warnings && data.warnings.length) {
-      warn.textContent = data.warnings.join(" ");
+    var notes = (data.warnings || []).slice();
+    if (serverReadOnly) {
+      notes.unshift("Recipe runs are disabled because this server is in read-only mode. " +
+        "Restart without --read-only to preview or run recipes.");
+    }
+    if (notes.length) {
+      warn.textContent = notes.join(" ");
       warn.style.display = "block";
     } else {
       warn.style.display = "none";

@@ -84,12 +84,14 @@ type agentAppAssignInput struct {
 	Execute       bool   `json:"execute,omitempty" jsonschema:"Set to true to apply. Without this the tool returns a plan."`
 }
 
-// refuseReadOnly is the gate on Options.ReadOnly, which disables every
-// mutation tool this server offers.
+// refuseReadOnly is the second line of defence for Options.ReadOnly.
 //
-// It is checked on execute rather than on entry, because producing a plan
-// writes nothing and is useful in a read-only server: an operator can still
-// ask what a change WOULD do. The apply is what is refused.
+// In read-only mode write tools are not registered at all (readonly.go: the
+// one list of which tools write), so a client is never offered them and a call
+// by name is refused before it reaches a handler. Plans of writes are NOT
+// available in read-only mode; an operator who wants one uses the normal
+// server. This check stays so that a tool missing from that list, or reached
+// some other way, still cannot apply a change.
 //
 // Centralised deliberately. The first version of this file omitted the check
 // on all twelve write tools — a background security review caught it — and

@@ -4259,6 +4259,10 @@ type recipeListData struct {
 	Recipes []recipeListEntry `json:"recipes"`
 	// Warnings names user recipe files that failed to parse and were skipped.
 	Warnings []string `json:"warnings,omitempty"`
+	// ReadOnly is set by the recipe runner app when the server is read-only:
+	// recipe_run is not listed there, so the app disables Plan and Run
+	// instead of showing the raw tool error.
+	ReadOnly bool `json:"read_only,omitempty"`
 }
 
 // fetchRecipeListData enumerates the recipe catalog (built-in first, then
@@ -4634,7 +4638,7 @@ func describeCommand(parts []string) string {
 // addTool wraps mcp.AddTool with rate limiting and audit logging.
 // Tools that are filtered out by the allow/block list are not registered.
 func (s *Server) addTool(name, description string, handler func(ctx context.Context, req *mcp.CallToolRequest, args struct{}) (*mcp.CallToolResult, any, error)) {
-	if !s.toolFilter.isAllowed(name) {
+	if !s.shouldRegister(name) {
 		return
 	}
 
@@ -5587,7 +5591,7 @@ func (s *Server) registerDuoTools() {
 // addTypedTool wraps mcp.AddTool with typed input args, rate limiting, and audit logging.
 // Tools that are filtered out by the allow/block list are not registered.
 func addTypedTool[In any](s *Server, name, description string, handler func(ctx context.Context, req *mcp.CallToolRequest, args In) (*mcp.CallToolResult, any, error)) {
-	if !s.toolFilter.isAllowed(name) {
+	if !s.shouldRegister(name) {
 		return
 	}
 
@@ -5686,7 +5690,7 @@ func addTypedTool[In any](s *Server, name, description string, handler func(ctx 
 // failure (the *mcp.CallToolResult is built here so the audit log path
 // is identical to the gate-failure path).
 func addTypedToolWithPreFlight[In any](s *Server, name, description string, preFlight func(In) error, handler func(ctx context.Context, req *mcp.CallToolRequest, args In) (*mcp.CallToolResult, any, error)) {
-	if !s.toolFilter.isAllowed(name) {
+	if !s.shouldRegister(name) {
 		return
 	}
 

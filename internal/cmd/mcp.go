@@ -176,7 +176,7 @@ Use JC_PROFILE environment variable to select which JumpCloud org to use.`,
 	}
 
 	cmd.Flags().IntVar(&rateLimit, "rate-limit", 60, "Maximum tool calls per minute")
-	cmd.Flags().BoolVar(&readOnly, "read-only", false, "Disable all mutation tools")
+	cmd.Flags().BoolVar(&readOnly, "read-only", false, "Read-only mode: write tools are hidden from the tool list (a call to one by name is refused); only tools that read are listed")
 	cmd.Flags().StringVar(&transport, "transport", "stdio", "Transport type: stdio, sse, or http")
 	cmd.Flags().StringVar(&addr, "addr", "", "Listen address for SSE transport (default 127.0.0.1:<port>)")
 	cmd.Flags().IntVar(&port, "port", 8080, "Port for SSE transport (default 8080)")
@@ -192,7 +192,8 @@ Use JC_PROFILE environment variable to select which JumpCloud org to use.`,
 }
 
 func newMcpToolsCmd() *cobra.Command {
-	return &cobra.Command{
+	var readOnly bool
+	cmd := &cobra.Command{
 		Use:   "tools",
 		Short: "List available MCP tools",
 		Long: `List all MCP tools that would be available when starting the server.
@@ -202,15 +203,32 @@ Respects the allow/block list configuration in config.yaml:
     allowed_tools: ["users_*", "devices_list"]
     blocked_tools: ["devices_erase"]
 
-Use --read-only to additionally see which tools survive read-only mode.
+Use --read-only to see only the tools that survive read-only mode: the list
+jc mcp serve --read-only offers, with write tools hidden. A read-only profile
+forces it, as it does for the server.
 
 Tool names use underscore-separated resource_verb format (e.g., users_list,
 devices_get, groups_add_member).`,
 		RunE: func(cmd *cobra.Command, args []string) error {
-			readOnly, _ := cmd.Flags().GetBool("read-only")
-			return runMcpTools(cmd, readOnly)
+			// Same reconciliation as serve, so the list is what the server
+			// would offer under this config and profile.
+			if !cmd.Flags().Changed("read-only") {
+				readOnly = config.MCPReadOnly()
+			}
+			effective, _, err := applyProfileRole(
+				config.ActiveProfile(),
+				config.IsReadOnlyProfile(),
+				cmd.Flags().Changed("read-only"),
+				readOnly,
+			)
+			if err != nil {
+				return err
+			}
+			return runMcpTools(cmd, effective)
 		},
 	}
+	cmd.Flags().BoolVar(&readOnly, "read-only", false, "List only the tools read-only mode offers (write tools hidden)")
+	return cmd
 }
 
 func runMcpTools(cmd *cobra.Command, readOnly bool) error {

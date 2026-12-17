@@ -113,7 +113,7 @@ func renderAppHTML(raw string) string {
 // time ranges, target IDs, etc.). The In type parameter is used by the SDK
 // to auto-derive the tool's JSON input schema.
 func addToolWithMetaTyped[In any](s *Server, name, description string, meta mcp.Meta, handler func(ctx context.Context, req *mcp.CallToolRequest, args In) (*mcp.CallToolResult, any, error)) {
-	if !s.toolFilter.isAllowed(name) {
+	if !s.shouldRegister(name) {
 		return
 	}
 
@@ -203,6 +203,9 @@ func (s *Server) registerAppTool(spec appSpec) {
 			data, err := handler(ctx)
 			if err != nil {
 				return errorResult(fmt.Sprintf("fetching %s data: %v", spec.Name, err)), nil, nil
+			}
+			if rl, ok := data.(*recipeListData); ok && s.readOnly {
+				rl.ReadOnly = true
 			}
 			res, err := jsonResult(data)
 			if err != nil {
