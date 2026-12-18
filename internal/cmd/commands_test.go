@@ -1141,37 +1141,56 @@ type triggerRecord struct {
 	SystemGroups []string `json:"systemGroups"`
 }
 
-// sampleCommandResults returns test command result records.
+// sampleCommandResults returns command results in the shape the API returns
+// them from POST /search/commandresults (probed live 2026-12-18): the
+// command's ID is in workflowId, `command` holds the script body, `system`
+// holds the device ID, and the exit code sits only under response.data. The
+// last record belongs to another command, so tests prove it is filtered out.
 func sampleCommandResults() []map[string]any {
 	return []map[string]any{
 		{
 			"_id":          "res111res111res111res111",
-			"command":      "aaa111aaa111aaa111aaa111",
-			"system":       "alice-mbp.local",
-			"systemId":     "ddd444ddd444ddd444ddd444",
-			"exitCode":     0,
+			"workflowId":   "aaa111aaa111aaa111aaa111",
+			"name":         "Update Agents",
+			"command":      "apt-get upgrade -y",
+			"system":       "ddd444ddd444ddd444ddd444",
 			"requestTime":  "2026-02-13T10:00:00Z",
 			"responseTime": "2026-02-13T10:00:05Z",
 			"response": map[string]any{
 				"data": map[string]any{
-					"output": "0 packages upgraded",
+					"output":   "0 packages upgraded",
+					"exitCode": 0,
 				},
 				"error": "",
 			},
 		},
 		{
 			"_id":          "res222res222res222res222",
-			"command":      "aaa111aaa111aaa111aaa111",
-			"system":       "bob-linux.local",
-			"systemId":     "eee555eee555eee555eee555",
-			"exitCode":     1,
-			"requestTime":  "2026-02-13T10:00:00Z",
-			"responseTime": "2026-02-13T10:00:10Z",
+			"workflowId":   "aaa111aaa111aaa111aaa111",
+			"name":         "Update Agents",
+			"command":      "apt-get upgrade -y",
+			"system":       "eee555eee555eee555eee555",
+			"requestTime":  "2026-02-13T11:00:00Z",
+			"responseTime": "2026-02-13T11:00:10Z",
 			"response": map[string]any{
 				"data": map[string]any{
-					"output": "",
+					"output":   "",
+					"exitCode": 1,
 				},
 				"error": "permission denied",
+			},
+		},
+		{
+			"_id":          "res999res999res999res999",
+			"workflowId":   "fff999fff999fff999fff999",
+			"name":         "Some Other Command",
+			"command":      "cat /etc/shadow",
+			"system":       "ddd444ddd444ddd444ddd444",
+			"requestTime":  "2026-02-13T12:00:00Z",
+			"responseTime": "2026-02-13T12:00:01Z",
+			"response": map[string]any{
+				"data":  map[string]any{"output": "SECRET OF ANOTHER COMMAND", "exitCode": 0},
+				"error": "",
 			},
 		},
 	}
@@ -1266,43 +1285,49 @@ func startCommandsRunServer(t *testing.T, commands []map[string]any, devices []m
 			return
 		}
 
-		// V1: GET /commandresults — list command results.
+		// V1: GET /commandresults ignores its filter parameter and returns
+		// every result in the organization (probed live 2026-12-18). The mock
+		// does the same, so a regression to this endpoint shows up as
+		// another command's results in the output.
 		if r.URL.Path == "/commandresults" && r.Method == http.MethodGet {
-			skip, _ := strconv.Atoi(r.URL.Query().Get("skip"))
-			limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
-			if limit == 0 {
-				limit = 100
-			}
+			resp := map[string]any{"results": results, "totalCount": len(results)}
+			json.NewEncoder(w).Encode(resp)
+			return
+		}
 
-			// Filter by command ID if filter param is present.
+		// V1: POST /search/commandresults filters on workflowId and pages
+		// with skip/limit, reporting the filtered totalCount.
+		if r.URL.Path == "/search/commandresults" && r.Method == http.MethodPost {
+			var body struct {
+				Filter []string `json:"filter"`
+				Skip   int      `json:"skip"`
+				Limit  int      `json:"limit"`
+			}
+			json.NewDecoder(r.Body).Decode(&body)
+			if body.Limit == 0 {
+				body.Limit = 100
+			}
 			filtered := results
-			for _, f := range r.URL.Query()["filter"] {
-				if strings.HasPrefix(f, "command:$eq:") {
-					cmdID := strings.TrimPrefix(f, "command:$eq:")
+			for _, f := range body.Filter {
+				if id, ok := strings.CutPrefix(f, "workflowId:$eq:"); ok {
 					var matching []map[string]any
 					for _, res := range results {
-						if res["command"] == cmdID {
+						if res["workflowId"] == id {
 							matching = append(matching, res)
 						}
 					}
 					filtered = matching
 				}
 			}
-
-			end := skip + limit
+			end := body.Skip + body.Limit
 			if end > len(filtered) {
 				end = len(filtered)
 			}
-			var page []map[string]any
-			if skip < len(filtered) {
-				page = filtered[skip:end]
+			page := []map[string]any{}
+			if body.Skip < len(filtered) {
+				page = filtered[body.Skip:end]
 			}
-			if page == nil {
-				page = []map[string]any{}
-			}
-
-			resp := map[string]any{"results": page, "totalCount": len(filtered)}
-			json.NewEncoder(w).Encode(resp)
+			json.NewEncoder(w).Encode(map[string]any{"results": page, "totalCount": len(filtered)})
 			return
 		}
 
@@ -1819,6 +1844,74 @@ func TestCommandsResultsEmpty(t *testing.T) {
 	}
 	if len(result) != 0 {
 		t.Errorf("expected empty array, got %d items", len(result))
+	}
+}
+
+// The results of one command must not include another command's. The API's
+// GET /commandresults ignores its filter, and this used to print every
+// result in the organization.
+func TestCommandsResultsExcludesOtherCommands(t *testing.T) {
+	ts := setupCommandsRunTest(t, nil)
+	defer ts.Close()
+
+	cmd := NewRootCmd()
+	buf := new(bytes.Buffer)
+	cmd.SetOut(buf)
+	cmd.SetErr(new(bytes.Buffer))
+	cmd.SetArgs([]string{"commands", "results", "aaa111aaa111aaa111aaa111", "--output", "json"})
+	if err := cmd.Execute(); err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if strings.Contains(buf.String(), "SECRET OF ANOTHER COMMAND") {
+		t.Fatalf("another command's output is in the results:\n%s", buf.String())
+	}
+	var result []map[string]any
+	if err := json.Unmarshal(buf.Bytes(), &result); err != nil {
+		t.Fatalf("invalid JSON: %v", err)
+	}
+	for _, r := range result {
+		if r["workflowId"] != "aaa111aaa111aaa111aaa111" {
+			t.Errorf("result %v belongs to command %v", r["_id"], r["workflowId"])
+		}
+	}
+}
+
+func TestCommandsResultsSortNewestFirstWithLimit(t *testing.T) {
+	ts := setupCommandsRunTest(t, nil)
+	defer ts.Close()
+
+	cmd := NewRootCmd()
+	buf := new(bytes.Buffer)
+	stderr := new(bytes.Buffer)
+	cmd.SetOut(buf)
+	cmd.SetErr(stderr)
+	cmd.SetArgs([]string{"commands", "results", "aaa111aaa111aaa111aaa111", "--sort", "-requestTime", "--limit", "1"})
+	if err := cmd.Execute(); err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	var result []map[string]any
+	if err := json.Unmarshal(buf.Bytes(), &result); err != nil {
+		t.Fatalf("invalid JSON: %v", err)
+	}
+	if len(result) != 1 || result[0]["_id"] != "res222res222res222res222" {
+		t.Errorf("want only the newest result (res222), got %v", result)
+	}
+	if !strings.Contains(stderr.String(), "of 2") {
+		t.Errorf("footer should report the command's 2 results, got: %s", stderr.String())
+	}
+}
+
+func TestCommandsResultsUnknownCommandID(t *testing.T) {
+	ts := setupCommandsRunTest(t, nil)
+	defer ts.Close()
+
+	cmd := NewRootCmd()
+	cmd.SetOut(new(bytes.Buffer))
+	cmd.SetErr(new(bytes.Buffer))
+	cmd.SetArgs([]string{"commands", "results", "abcabcabcabcabcabcabcabc"})
+	err := cmd.Execute()
+	if err == nil || !strings.Contains(err.Error(), "not found") {
+		t.Errorf("an unknown command ID should be an error, not an empty list: %v", err)
 	}
 }
 

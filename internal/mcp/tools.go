@@ -342,6 +342,17 @@ type resultsInput struct {
 	Sort       string `json:"sort,omitempty" jsonschema:"Field to sort by. Prefix with - for descending"`
 }
 
+// commandResultsDefaultLimit bounds commands_results when no limit is given,
+// so a command run fleet-wide does not return thousands of results. With
+// commandResultFieldCap, ten results stay well under maxResultBytes.
+const commandResultsDefaultLimit = 10
+
+type commandResultsInput struct {
+	Identifier string `json:"identifier" jsonschema:"Name or ID of the command"`
+	Limit      int    `json:"limit,omitempty" jsonschema:"Maximum number of results to return (default 10, newest first)"`
+	Sort       string `json:"sort,omitempty" jsonschema:"Result field to sort by, e.g. -requestTime (newest first) or exitCode. Prefix with - for descending. Applied before limit"`
+}
+
 type policyCreateInput struct {
 	Name       string `json:"name" jsonschema:"Policy name"`
 	TemplateID string `json:"template_id" jsonschema:"Policy template ID"`
@@ -1923,8 +1934,10 @@ func (s *Server) registerCommandTools() {
 		},
 	)
 
-	addTypedTool(s, "commands_results", "List execution results for a JumpCloud command showing exit codes, stdout, stderr.",
-		func(ctx context.Context, req *mcp.CallToolRequest, args resultsInput) (*mcp.CallToolResult, any, error) {
+	addTypedTool(s, "commands_results", "List execution results for one JumpCloud command: device, exit code, stdout, stderr. "+
+		"Newest first, 10 by default. stdout, stderr and the script body are cut to their first and last 1000 bytes "+
+		"when longer (stdoutTruncated, stdoutBytes say so); `jc commands results` shows them in full.",
+		func(ctx context.Context, req *mcp.CallToolRequest, args commandResultsInput) (*mcp.CallToolResult, any, error) {
 			client, err := newV1ClientFunc()
 			if err != nil {
 				return errorResult(fmt.Sprintf("creating API client: %v", err)), nil, nil
@@ -1933,16 +1946,19 @@ func (s *Server) registerCommandTools() {
 			if err != nil {
 				return errorResult(err.Error()), nil, nil
 			}
-			opts := api.ListOptions{
-				Limit:  args.Limit,
-				Sort:   args.Sort,
-				Filter: []string{"command:$eq:" + id},
+			limit := args.Limit
+			if limit == 0 {
+				limit = commandResultsDefaultLimit
 			}
-			result, err := client.ListAll(ctx, "/commandresults", opts)
+			results, err := command.ListResults(ctx, client, id, command.ResultsOptions{Limit: limit, Sort: args.Sort})
 			if err != nil {
 				return errorResult(fmt.Sprintf("listing command results: %v", err)), nil, nil
 			}
-			return rawListResult(result.Data, result.TotalCount)
+			res, err := jsonResult(commandResultsResult(results))
+			if err != nil {
+				return errorResult(err.Error()), nil, nil
+			}
+			return res, nil, nil
 		},
 	)
 
