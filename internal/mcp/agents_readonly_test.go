@@ -79,9 +79,9 @@ func TestAgentsWriteTools_RefusedInReadOnlyMode(t *testing.T) {
 	}
 }
 
-// Planning writes nothing, so a read-only server should still answer it —
-// otherwise an operator cannot ask what a change would do.
-func TestAgentsWriteTools_PlanStillWorksInReadOnlyMode(t *testing.T) {
+// Read-only mode gave up plan previews of writes (JCCLI-15): the write tools
+// are not listed, so a plan is refused like an apply, naming the tool.
+func TestAgentsWriteTools_PlanRefusedInReadOnlyMode(t *testing.T) {
 	setupToolTest(t)
 	overrideV2ClientForTest(t, readOnlyTripwire(t).URL)
 	cs := connectToolTestServer(t, Options{ReadOnly: true})
@@ -94,11 +94,8 @@ func TestAgentsWriteTools_PlanStillWorksInReadOnlyMode(t *testing.T) {
 		args["execute"] = false
 
 		out := getResultText(t, callTool(t, cs, c.tool, args))
-		if strings.Contains(out, "read-only") {
-			t.Errorf("%s refused to PLAN in read-only mode; planning makes no writes", c.tool)
-		}
-		if !strings.Contains(out, "plan") {
-			t.Errorf("%s did not return a plan: %s", c.tool, out)
+		if !strings.Contains(out, "read-only") || !strings.Contains(out, c.tool) {
+			t.Errorf("%s plan was not refused as a read-only write tool: %s", c.tool, out)
 		}
 	}
 }
