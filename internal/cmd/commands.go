@@ -776,27 +776,20 @@ func runCommandsTrigger(cmd *cobra.Command, triggerName, data string) error {
 }
 
 // commandBodyChange describes a changed script body for the update plan. The
-// new body is shown shortened and on one line, so a change the shortened text
-// cannot show (whitespace, or past the cut) would look like no change; the
-// lengths, and a whitespace-only note, make it visible.
+// new body is shown shortened and on one line (truncateForPlan), so a change
+// to spacing, line breaks or text past the cut would look like no change.
+// The lengths are always shown, and when the shortened old and new bodies
+// read the same the plan says the difference is not visible in it. It does
+// not judge whether such a change matters: in a script, spacing can.
 func commandBodyChange(old, now any) string {
 	oldBody, _ := old.(string)
 	newBody, _ := now.(string)
+	shown := truncateForPlan(newBody)
 	note := fmt.Sprintf("changed, %d → %d chars", utf8.RuneCountInString(oldBody), utf8.RuneCountInString(newBody))
-	if collapseSpaces(oldBody) == collapseSpaces(newBody) {
-		note += ", whitespace only"
+	if truncateForPlan(oldBody) == shown {
+		note += ", difference not visible in this preview"
 	}
-	return fmt.Sprintf("command: (%s) %s", note, truncateForPlan(newBody))
-}
-
-// collapseSpaces collapses spaces and tabs within each line but keeps line
-// breaks, which change how a script runs.
-func collapseSpaces(body string) string {
-	lines := strings.Split(strings.ReplaceAll(body, "\r\n", "\n"), "\n")
-	for i, line := range lines {
-		lines[i] = strings.Join(strings.Fields(line), " ")
-	}
-	return strings.Join(lines, "\n")
+	return fmt.Sprintf("command: (%s) %s", note, shown)
 }
 
 // planValue renders a field value for a plan; missing and empty read alike.

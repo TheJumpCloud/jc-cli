@@ -285,22 +285,21 @@ func TestCommandsUpdate_PlanWindowsToLinuxDropsShell(t *testing.T) {
 	}
 }
 
-// The new body is shown shortened and on one line, so a whitespace-only
-// change must still read as a change.
-func TestCommandsUpdate_PlanShowsWhitespaceOnlyChange(t *testing.T) {
-	_, effects := runPlanJSON(t, func(s *commandsPlanServer) {
-		s.command["command"] = "a  b"
-	}, "commands", "update", planTestCommandID, "--command", "a b")
-	if !strings.Contains(effects, "command: (changed, 4 → 3 chars, whitespace only) a b") {
-		t.Errorf("a whitespace-only change is not visible in the plan:\n%s", effects)
-	}
-
-	// Joining two lines changes what the script runs: not "whitespace only".
-	_, effects = runPlanJSON(t, func(s *commandsPlanServer) {
-		s.command["command"] = "cmd1\ncmd2"
-	}, "commands", "update", planTestCommandID, "--command", "cmd1 cmd2")
-	if !strings.Contains(effects, "command: (changed, 9 → 9 chars) cmd1 cmd2") {
-		t.Errorf("a line-break change was reported wrongly:\n%s", effects)
+// The new body is shown shortened and on one line, so a change it cannot
+// show (spacing, line breaks) must still read as a change, without calling
+// it harmless.
+func TestCommandsUpdate_PlanShowsInvisibleChange(t *testing.T) {
+	for _, c := range []struct{ old, new, want string }{
+		{"a  b", "a b", "command: (changed, 4 → 3 chars, difference not visible in this preview) a b"},
+		{"cmd1\ncmd2", "cmd1 cmd2", "command: (changed, 9 → 9 chars, difference not visible in this preview) cmd1 cmd2"},
+		{`echo "a b"`, `echo "a c"`, `command: (changed, 10 → 10 chars) echo "a c"`},
+	} {
+		_, effects := runPlanJSON(t, func(s *commandsPlanServer) {
+			s.command["command"] = c.old
+		}, "commands", "update", planTestCommandID, "--command", c.new)
+		if !strings.Contains(effects, c.want) {
+			t.Errorf("%q → %q: want %q in:\n%s", c.old, c.new, c.want, effects)
+		}
 	}
 }
 
