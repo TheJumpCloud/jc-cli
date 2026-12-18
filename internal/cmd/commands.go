@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strings"
 	"unicode/utf8"
 
@@ -656,6 +657,15 @@ func newCommandsResultsCmd() *cobra.Command {
 
 Accepts a command name or 24-character hex command ID.
 Results show the device, exit code, stdout, stderr, and timestamp for each execution.
+stdout is the command's full output, so --fields helps on a terminal.
+
+Results are newest first; --limit 5 gives the newest five. --sort orders
+them by a result field instead (numbers numerically, timestamps as times;
+--sort requestTime gives oldest first).
+jc applies the sort, because the API does not, so it reads every result
+first; with --limit that is refused above 1000 results. --sort system sorts
+by hostname, which needs one lookup per device; with --limit it is refused
+above 100 devices (--sort systemId sorts by device ID without lookups).
 
 Default fields: system, exitCode, requestTime, responseTime, stdout, stderr.
 Use --output table for quick scanning of results.`,
@@ -667,7 +677,7 @@ Use --output table for quick scanning of results.`,
 	}
 
 	cmd.Flags().IntVar(&limitFlag, "limit", 0, "Maximum number of results to return (0 = all)")
-	cmd.Flags().StringVar(&sortFlag, "sort", "", "Sort field (prefix with - for descending, e.g. -requestTime)")
+	cmd.Flags().StringVar(&sortFlag, "sort", "", "Sort field (prefix with - for descending, e.g. -exitCode); default newest first")
 
 	return cmd
 }
@@ -685,28 +695,32 @@ func runCommandsResults(cmd *cobra.Command, commandIdentifier string, limit int,
 		return err
 	}
 
-	// Fetch command results filtered by command ID.
-	result, err := client.ListAll(ctx, "/commandresults", api.ListOptions{
-		Limit:  limit,
-		Sort:   sort,
-		Filter: []string{"command:$eq:" + commandID},
+	opts := output.CurrentOptions()
+	opts.DefaultFields = commandResultDefaultFields
+
+	// The hostname costs one device lookup per device; skip it when
+	// `system` will not be shown.
+	skipHostnames := opts.IDsOnly || opts.Quiet ||
+		(len(opts.Fields) > 0 && !slices.Contains(opts.Fields, "system"))
+
+	results, err := command.ListResults(ctx, client, commandID, command.ResultsOptions{
+		Limit:         limit,
+		Sort:          sort,
+		SkipHostnames: skipHostnames,
 	})
 	if err != nil {
 		return err
 	}
+	for _, w := range results.Warnings {
+		fmt.Fprintln(cmd.ErrOrStderr(), "Warning: "+w)
+	}
 
-	// Flatten nested response fields for readability.
-	flattened := flattenCommandResults(result.Data)
-
-	opts := output.CurrentOptions()
-	opts.DefaultFields = commandResultDefaultFields
-
-	if err := output.WriteList(cmd.OutOrStdout(), flattened, opts); err != nil {
+	if err := output.WriteList(cmd.OutOrStdout(), results.Data, opts); err != nil {
 		return err
 	}
 
 	if !opts.Quiet && !opts.IDsOnly {
-		writeListFooter(cmd, len(flattened), result.TotalCount)
+		writeListFooter(cmd, len(results.Data), results.Total)
 	}
 
 	return nil
@@ -807,44 +821,4 @@ func planLabel(identifier, id string) string {
 		return id
 	}
 	return fmt.Sprintf("%s (%s)", identifier, id)
-}
-
-// flattenCommandResults extracts nested fields (response.data.output, response.error,
-// system, systemId) into top-level fields for display.
-func flattenCommandResults(data []json.RawMessage) []json.RawMessage {
-	flattened := make([]json.RawMessage, 0, len(data))
-	for _, raw := range data {
-		var obj map[string]json.RawMessage
-		if err := json.Unmarshal(raw, &obj); err != nil {
-			flattened = append(flattened, raw)
-			continue
-		}
-
-		// Extract response.data.output → stdout.
-		// Extract response.error → stderr.
-		if respRaw, ok := obj["response"]; ok {
-			var resp struct {
-				Data  *struct{ Output string } `json:"data"`
-				Error string                   `json:"error"`
-			}
-			if err := json.Unmarshal(respRaw, &resp); err == nil {
-				if resp.Data != nil {
-					stdoutJSON, _ := json.Marshal(resp.Data.Output)
-					obj["stdout"] = stdoutJSON
-				}
-				if resp.Error != "" {
-					stderrJSON, _ := json.Marshal(resp.Error)
-					obj["stderr"] = stderrJSON
-				}
-			}
-		}
-
-		out, err := json.Marshal(obj)
-		if err != nil {
-			flattened = append(flattened, raw)
-			continue
-		}
-		flattened = append(flattened, out)
-	}
-	return flattened
 }

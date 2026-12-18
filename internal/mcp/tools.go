@@ -342,6 +342,23 @@ type resultsInput struct {
 	Sort       string `json:"sort,omitempty" jsonschema:"Field to sort by. Prefix with - for descending"`
 }
 
+// commandResultsDefaultLimit bounds commands_results when no limit is given,
+// so a command run fleet-wide does not return thousands of results.
+// commandResultsMaxLimit is the most one call may ask for. With the field
+// cap shrinking to fit (commandResultsResult), that many results of ordinary
+// output stay under maxResultBytes; output dense in characters JSON escapes
+// (<, >, &, control codes) can still exceed it, and is then refused cleanly.
+const (
+	commandResultsDefaultLimit = 10
+	commandResultsMaxLimit     = 50
+)
+
+type commandResultsInput struct {
+	Identifier string `json:"identifier" jsonschema:"Name or ID of the command"`
+	Limit      int    `json:"limit,omitempty" jsonschema:"Maximum number of results to return: default 10, at most 50. Results are newest first"`
+	Sort       string `json:"sort,omitempty" jsonschema:"Optional result field to sort by instead of newest first, e.g. exitCode. Prefix with - for descending. Applied before limit; it reads every result, so it is refused for commands with over 1000 results. system sorts by hostname and is refused over 100 devices; systemId sorts by device ID"`
+}
+
 type policyCreateInput struct {
 	Name       string `json:"name" jsonschema:"Policy name"`
 	TemplateID string `json:"template_id" jsonschema:"Policy template ID"`
@@ -1923,26 +1940,34 @@ func (s *Server) registerCommandTools() {
 		},
 	)
 
-	addTypedTool(s, "commands_results", "List execution results for a JumpCloud command showing exit codes, stdout, stderr.",
-		func(ctx context.Context, req *mcp.CallToolRequest, args resultsInput) (*mcp.CallToolResult, any, error) {
+	addTypedTool(s, "commands_results", "List execution results for one JumpCloud command: device, exit code, stdout, stderr. "+
+		"Newest first, 10 by default, at most 50. Long stdout, stderr and script body are cut to their start and end "+
+		"so the response fits (stdoutTruncated, stdoutBytes say so); `jc commands results` shows them in full.",
+		func(ctx context.Context, req *mcp.CallToolRequest, args commandResultsInput) (*mcp.CallToolResult, any, error) {
 			client, err := newV1ClientFunc()
 			if err != nil {
 				return errorResult(fmt.Sprintf("creating API client: %v", err)), nil, nil
+			}
+			limit := args.Limit
+			if limit == 0 {
+				limit = commandResultsDefaultLimit
+			}
+			if limit < 0 || limit > commandResultsMaxLimit {
+				return errorResult(fmt.Sprintf("limit must be between 1 and %d, got %d", commandResultsMaxLimit, limit)), nil, nil
 			}
 			id, err := resolveV1(ctx, client, args.Identifier, resolve.CommandConfig)
 			if err != nil {
 				return errorResult(err.Error()), nil, nil
 			}
-			opts := api.ListOptions{
-				Limit:  args.Limit,
-				Sort:   args.Sort,
-				Filter: []string{"command:$eq:" + id},
-			}
-			result, err := client.ListAll(ctx, "/commandresults", opts)
+			results, err := command.ListResults(ctx, client, id, command.ResultsOptions{Limit: limit, Sort: args.Sort})
 			if err != nil {
 				return errorResult(fmt.Sprintf("listing command results: %v", err)), nil, nil
 			}
-			return rawListResult(result.Data, result.TotalCount)
+			res, err := jsonResult(commandResultsResult(results))
+			if err != nil {
+				return errorResult(err.Error()), nil, nil
+			}
+			return res, nil, nil
 		},
 	)
 

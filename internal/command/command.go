@@ -4,6 +4,10 @@
 // the /runcommand body field, the Windows shell whitelist, and the
 // read-modify-write update strip list. Every rule here was verified live
 // against the tenant on 2026-07-23 (see the probe in the KLA-484 PR).
+//
+// results.go also reads from the API: ListResults, the one implementation
+// of "the results of this command" for both surfaces, because the obvious
+// endpoint for it ignores its filter (see ListResults).
 package command
 
 import "fmt"
