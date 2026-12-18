@@ -7,11 +7,13 @@ import (
 	"strings"
 
 	"github.com/spf13/cobra"
+	"github.com/spf13/viper"
 
 	"github.com/TheJumpCloud/jc-cli/internal/api"
 	"github.com/TheJumpCloud/jc-cli/internal/command"
 	"github.com/TheJumpCloud/jc-cli/internal/filter"
 	"github.com/TheJumpCloud/jc-cli/internal/output"
+	"github.com/TheJumpCloud/jc-cli/internal/plan"
 	"github.com/TheJumpCloud/jc-cli/internal/resolve"
 )
 
@@ -216,6 +218,21 @@ func runCommandsCreate(cmd *cobra.Command, name, commandBody, commandType, shell
 		}
 	}
 
+	if viper.GetBool("plan") {
+		effects := []string{"name: " + name, "type: " + commandType}
+		if sh, ok := body["shell"].(string); ok {
+			effects = append(effects, "shell: "+sh)
+		}
+		effects = append(effects, "command: "+truncateForPlan(commandBody))
+		return renderPlan(cmd, &plan.Plan{
+			Action:     "create",
+			Resource:   "command",
+			Target:     name,
+			Effects:    effects,
+			Reversible: true,
+		})
+	}
+
 	client, err := newV1Client()
 	if err != nil {
 		return err
@@ -293,6 +310,12 @@ func runCommandsUpdate(cmd *cobra.Command, identifier, name, commandBody, comman
 	if err := json.Unmarshal(current, &obj); err != nil {
 		return fmt.Errorf("parsing current command: %w", err)
 	}
+	// What the command is now, for the plan: it reports what the write
+	// changes, which includes a shell the type reconciliation sets or drops.
+	before := map[string]any{}
+	for _, k := range []string{"name", "commandType", "shell", "command"} {
+		before[k] = obj[k]
+	}
 
 	if cmd.Flags().Changed("name") {
 		obj["name"] = name
@@ -333,6 +356,38 @@ func runCommandsUpdate(cmd *cobra.Command, identifier, name, commandBody, comman
 			return fmt.Errorf("--shell only applies to windows commands (this command is %q)", mergedType)
 		}
 		delete(obj, "shell")
+	}
+
+	if viper.GetBool("plan") {
+		// Every field the write changes, in a fixed order — including a
+		// shell set or dropped by the type reconciliation above, which no
+		// flag names.
+		var effects []string
+		for _, k := range []string{"name", "commandType", "shell", "command"} {
+			old, now := planValue(before[k]), planValue(obj[k])
+			if old == now {
+				continue
+			}
+			if k == "command" {
+				effects = append(effects, "command: "+truncateForPlan(now))
+				continue
+			}
+			effects = append(effects, fmt.Sprintf("%s: %s → %s", k, old, now))
+		}
+		if len(effects) == 0 {
+			effects = []string{"No change: the command already has these values"}
+		}
+		label := identifier
+		if n, _ := before["name"].(string); n != "" {
+			label = n
+		}
+		return renderPlan(cmd, &plan.Plan{
+			Action:     "update",
+			Resource:   "command",
+			Target:     planLabel(label, id),
+			Effects:    effects,
+			Reversible: true,
+		})
 	}
 
 	command.StripServerManaged(obj)
@@ -388,6 +443,16 @@ func runCommandsDelete(cmd *cobra.Command, identifier string) error {
 	}
 	if err := json.Unmarshal(cmdData, &jcCmd); err != nil {
 		return fmt.Errorf("parsing command data: %w", err)
+	}
+
+	if viper.GetBool("plan") {
+		return renderPlan(cmd, &plan.Plan{
+			Action:     "delete",
+			Resource:   "command",
+			Target:     fmt.Sprintf("%s (%s)", jcCmd.Name, id),
+			Effects:    []string{"Remove the command permanently", "type: " + jcCmd.CommandType},
+			Reversible: false,
+		})
 	}
 
 	// Confirmation prompt (unless --force is set).
@@ -471,13 +536,20 @@ func runCommandsRun(cmd *cobra.Command, commandIdentifier, onTarget string) erro
 	var targetDesc string
 
 	deviceResolved := false
+	deviceName := onTarget
 	deviceID, deviceErr := resolveDevice(ctx, v1Client, onTarget)
 	if deviceErr == nil {
 		// If this was a raw ID, verify the device actually exists.
 		if resolve.IsID(onTarget) {
-			_, verifyErr := v1Client.Get(ctx, "/systems/"+deviceID)
+			dev, verifyErr := v1Client.Get(ctx, "/systems/"+deviceID)
 			if verifyErr == nil {
 				deviceResolved = true
+				var d struct {
+					Hostname string `json:"hostname"`
+				}
+				if json.Unmarshal(dev, &d) == nil && d.Hostname != "" {
+					deviceName = d.Hostname
+				}
 			}
 		} else {
 			deviceResolved = true
@@ -499,6 +571,42 @@ func runCommandsRun(cmd *cobra.Command, commandIdentifier, onTarget string) erro
 		}
 		systemGroupIDs = []string{groupID}
 		targetDesc = fmt.Sprintf("device group %q", onTarget)
+	}
+
+	if viper.GetBool("plan") {
+		// Name what will run and where, even when IDs were passed: this is
+		// the last look before code runs on a device.
+		commandName := commandIdentifier
+		if resolve.IsID(commandIdentifier) {
+			if raw, err := v1Client.Get(ctx, "/commands/"+commandID); err == nil {
+				var c struct {
+					Name string `json:"name"`
+				}
+				if json.Unmarshal(raw, &c) == nil && c.Name != "" {
+					commandName = c.Name
+				}
+			}
+		}
+		targetID := strings.Join(append(append([]string{}, systemIDs...), systemGroupIDs...), ", ")
+		where := targetDesc
+		if deviceResolved {
+			where = fmt.Sprintf("1 device (%s)", deviceName)
+		}
+		// Add the ID unless the caller typed exactly that and nothing better
+		// is known.
+		if targetID != onTarget || deviceName != onTarget {
+			where = fmt.Sprintf("%s [%s]", where, targetID)
+		}
+		return renderPlan(cmd, &plan.Plan{
+			Action:   "run",
+			Resource: "command",
+			Target:   planLabel(commandName, commandID),
+			Effects: []string{
+				"Execute on " + where,
+				"Runs code on the endpoint(s); this cannot be undone",
+			},
+			Reversible: false,
+		})
 	}
 
 	// Confirmation prompt (unless --force is set).
@@ -643,6 +751,20 @@ func runCommandsTrigger(cmd *cobra.Command, triggerName, data string) error {
 		body = parsed
 	}
 
+	if viper.GetBool("plan") {
+		effects := []string{"Fire the trigger: runs its command on every device bound to it"}
+		if data != "" {
+			effects = append(effects, "data: "+truncateForPlan(data))
+		}
+		return renderPlan(cmd, &plan.Plan{
+			Action:     "trigger",
+			Resource:   "command",
+			Target:     triggerName,
+			Effects:    effects,
+			Reversible: false,
+		})
+	}
+
 	result, err := client.Post(cmd.Context(), "/command/trigger/"+triggerName, body)
 	if err != nil {
 		return err
@@ -650,6 +772,23 @@ func runCommandsTrigger(cmd *cobra.Command, triggerName, data string) error {
 
 	opts := output.CurrentOptions()
 	return output.WriteSingle(cmd.OutOrStdout(), result, opts)
+}
+
+// planValue renders a field value for a plan; missing and empty read alike.
+func planValue(v any) string {
+	if s := fmt.Sprint(v); v != nil && s != "" {
+		return s
+	}
+	return "(none)"
+}
+
+// planLabel names a resource in a plan: the identifier the caller typed, plus
+// the resolved ID when they differ, so an ID is not printed twice.
+func planLabel(identifier, id string) string {
+	if identifier == id {
+		return id
+	}
+	return fmt.Sprintf("%s (%s)", identifier, id)
 }
 
 // flattenCommandResults extracts nested fields (response.data.output, response.error,
