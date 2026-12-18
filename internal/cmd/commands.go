@@ -550,9 +550,13 @@ Accepts a command name or 24-character hex command ID.
 Results show the device, exit code, stdout, stderr, and timestamp for each execution.
 stdout is the command's full output, so --fields helps on a terminal.
 
-Results are newest first. --sort orders them by any result field (numbers
-numerically, timestamps as times); jc applies it, because the API does not,
-and --limit after it: --sort -requestTime --limit 5 gives the newest five.
+Results are newest first; --limit 5 gives the newest five. --sort orders
+them by a result field instead (numbers numerically, timestamps as times;
+--sort requestTime gives oldest first).
+jc applies the sort, because the API does not, so it reads every result
+first; with --limit that is refused above 1000 results. --sort system sorts
+by hostname, which needs one lookup per device; with --limit it is refused
+above 100 devices (--sort systemId sorts by device ID without lookups).
 
 Default fields: system, exitCode, requestTime, responseTime, stdout, stderr.
 Use --output table for quick scanning of results.`,
@@ -564,7 +568,7 @@ Use --output table for quick scanning of results.`,
 	}
 
 	cmd.Flags().IntVar(&limitFlag, "limit", 0, "Maximum number of results to return (0 = all)")
-	cmd.Flags().StringVar(&sortFlag, "sort", "", "Sort field (prefix with - for descending, e.g. -requestTime)")
+	cmd.Flags().StringVar(&sortFlag, "sort", "", "Sort field (prefix with - for descending, e.g. -exitCode); default newest first")
 
 	return cmd
 }

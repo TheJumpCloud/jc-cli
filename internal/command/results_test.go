@@ -29,8 +29,25 @@ type resultsServer struct {
 	names    map[string]string // device ID → hostname; default "host-" + first 4 chars
 	commands map[string]bool
 
-	mu   sync.Mutex
-	reqs []string
+	mu     sync.Mutex
+	reqs   []string
+	limits []int // the limit of each search request, in order
+}
+
+func (s *resultsServer) searchLimits() []int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return append([]int(nil), s.limits...)
+}
+
+func (s *resultsServer) lookups() int {
+	n := 0
+	for _, r := range s.seen() {
+		if strings.HasPrefix(r, "GET /systems/") {
+			n++
+		}
+	}
+	return n
 }
 
 func (s *resultsServer) seen() []string {
@@ -63,6 +80,9 @@ func startResultsServer(t *testing.T, results []map[string]any) *resultsServer {
 				Limit  int      `json:"limit"`
 			}
 			_ = json.NewDecoder(r.Body).Decode(&body)
+			s.mu.Lock()
+			s.limits = append(s.limits, body.Limit)
+			s.mu.Unlock()
 			if body.Limit > 100 {
 				w.WriteHeader(http.StatusBadRequest)
 				_, _ = w.Write([]byte(`{"message":"Bad Request: request parameter \"limit\" exceeds maximum value of 100"}`))
@@ -226,6 +246,9 @@ func TestListResults_Normalises(t *testing.T) {
 	if rows[1]["stderr"] != "permission denied" {
 		t.Errorf("stderr = %v", rows[1]["stderr"])
 	}
+	if _, present := rows[1]["response"].(map[string]any)["error"]; present {
+		t.Error("the error was copied rather than moved, so JSON output carries it twice and the MCP cap misses it")
+	}
 	if _, present := rows[0]["stderr"]; present {
 		t.Error("an empty error became a stderr field")
 	}
@@ -243,16 +266,16 @@ func TestListResults_SortThenLimit(t *testing.T) {
 	c := srv.client()
 	ctx := context.Background()
 
-	newest, err := ListResults(ctx, c, resCmdID, ResultsOptions{Sort: "-requestTime", Limit: 2})
+	oldest, err := ListResults(ctx, c, resCmdID, ResultsOptions{Sort: "requestTime", Limit: 2})
 	if err != nil {
 		t.Fatalf("ListResults: %v", err)
 	}
-	rows := decode(t, newest.Data)
-	if len(rows) != 2 || rows[0]["stdout"] != "b" || rows[1]["stdout"] != "c" {
-		t.Errorf("want the newest two (b, c), got %v", rows)
+	rows := decode(t, oldest.Data)
+	if len(rows) != 2 || rows[0]["stdout"] != "a" || rows[1]["stdout"] != "c" {
+		t.Errorf("want the oldest two (a, c), got %v", rows)
 	}
-	if newest.Total != 3 {
-		t.Errorf("total = %d, want 3 (before the limit)", newest.Total)
+	if oldest.Total != 3 {
+		t.Errorf("total = %d, want 3 (before the limit)", oldest.Total)
 	}
 
 	// Numeric, not textual: as text "10" sorts before "2".
@@ -284,6 +307,21 @@ func TestListResults_RefusesAnotherCommandsResults(t *testing.T) {
 	})
 	_, err := ListResults(context.Background(), srv.client(), resCmdID, ResultsOptions{})
 	if err == nil || !strings.Contains(err.Error(), "another command") {
+		t.Errorf("want a refusal, got %v", err)
+	}
+}
+
+// The guard sees every row read, including one whose _id repeats an
+// earlier row's, so dropping repeats cannot skip it.
+func TestListResults_GuardRunsBeforeRepeatsAreDropped(t *testing.T) {
+	mine := result(1, resCmdID, "ddd444ddd444ddd444ddd444", "2026-02-13T10:00:00Z", ok("mine", 0))
+	other := result(1, otherCmdID, "ddd444ddd444ddd444ddd444", "2026-02-13T10:00:00Z", ok("SECRET", 0))
+	srv := startResultsServer(t, nil)
+	srv.Config.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_ = json.NewEncoder(w).Encode(map[string]any{"results": []any{mine, other}, "totalCount": 2})
+	})
+	if _, err := ListResults(context.Background(), srv.client(), resCmdID, ResultsOptions{}); err == nil ||
+		!strings.Contains(err.Error(), "another command") {
 		t.Errorf("want a refusal, got %v", err)
 	}
 }
@@ -343,16 +381,10 @@ func TestListResults_HostnamesOnlyForReturnedRows(t *testing.T) {
 			fmt.Sprintf("2026-02-13T10:00:%02dZ", i), ok("x", 0)))
 	}
 	srv := startResultsServer(t, rows)
-	if _, err := ListResults(context.Background(), srv.client(), resCmdID, ResultsOptions{Sort: "-requestTime", Limit: 3}); err != nil {
+	if _, err := ListResults(context.Background(), srv.client(), resCmdID, ResultsOptions{Sort: "requestTime", Limit: 3}); err != nil {
 		t.Fatalf("ListResults: %v", err)
 	}
-	lookups := 0
-	for _, r := range srv.seen() {
-		if strings.HasPrefix(r, "GET /systems/") {
-			lookups++
-		}
-	}
-	if lookups != 3 {
+	if lookups := srv.lookups(); lookups != 3 {
 		t.Errorf("%d hostname lookups for 3 returned rows", lookups)
 	}
 }
@@ -455,15 +487,17 @@ func TestListResults_SortEdgeCases(t *testing.T) {
 		t.Errorf("requestTime order %v", order)
 	}
 
-	// Rows without the field sort last in both directions; ties fall back
-	// to _id.
+	// Rows without the field, or with null, sort last in both directions;
+	// ties fall back to _id.
 	missing := result(4, resCmdID, "ddd444ddd444ddd444ddd444", "2026-02-13T10:00:00Z", ok("m", 0))
 	missing["responseTime"] = nil
 	delete(missing, "responseTime")
 	tieA := result(5, resCmdID, "ddd444ddd444ddd444ddd444", "2026-02-13T10:00:00Z", ok("tieA", 0))
 	tieB := result(6, resCmdID, "ddd444ddd444ddd444ddd444", "2026-02-13T10:00:00Z", ok("tieB", 0))
 	tieA["responseTime"], tieB["responseTime"] = "2026-02-13T10:00:05Z", "2026-02-13T10:00:05Z"
-	srv2 := startResultsServer(t, []map[string]any{tieB, missing, tieA})
+	null := result(7, resCmdID, "ddd444ddd444ddd444ddd444", "2026-02-13T10:00:00Z", ok("n", 0))
+	null["responseTime"] = nil
+	srv2 := startResultsServer(t, []map[string]any{null, tieB, missing, tieA})
 	for _, sortField := range []string{"responseTime", "-responseTime"} {
 		got, err := ListResults(ctx, srv2.client(), resCmdID, ResultsOptions{Sort: sortField})
 		if err != nil {
@@ -473,8 +507,8 @@ func TestListResults_SortEdgeCases(t *testing.T) {
 		for _, r := range decode(t, got.Data) {
 			order = append(order, r["stdout"])
 		}
-		if fmt.Sprint(order) != "[tieA tieB m]" {
-			t.Errorf("sort %s: order %v, want [tieA tieB m]", sortField, order)
+		if fmt.Sprint(order) != "[tieA tieB m n]" {
+			t.Errorf("sort %s: order %v, want [tieA tieB m n]", sortField, order)
 		}
 	}
 
@@ -543,5 +577,168 @@ func TestListResults_HostnameLookupCost(t *testing.T) {
 	}
 	if decode(t, got.Data)[0]["system"] != "ddd444ddd444ddd444ddd444" {
 		t.Error("with SkipHostnames, system should stay the device ID")
+	}
+}
+
+// "-requestTime" is the API's own order: it is not a client-side sort, so
+// it reads only the rows it returns.
+func TestListResults_NewestFirstReadsOnlyTheLimit(t *testing.T) {
+	var rows []map[string]any
+	for i := range 250 {
+		rows = append(rows, result(i, resCmdID, "ddd444ddd444ddd444ddd444",
+			fmt.Sprintf("2026-02-13T10:%02d:%02dZ", 59-i/60, 59-i%60), ok(fmt.Sprint(i), 0)))
+	}
+	srv := startResultsServer(t, rows)
+	got, err := ListResults(context.Background(), srv.client(), resCmdID, ResultsOptions{Sort: "-requestTime", Limit: 5})
+	if err != nil {
+		t.Fatalf("ListResults: %v", err)
+	}
+	if fmt.Sprint(srv.searchLimits()) != "[5]" {
+		t.Errorf("search requests with limits %v, want one with limit 5", srv.searchLimits())
+	}
+	if r := decode(t, got.Data); len(r) != 5 || r[0]["stdout"] != "0" || got.Total != 250 {
+		t.Errorf("want the server's first 5 of 250, got %d rows (total %d)", len(r), got.Total)
+	}
+
+	// Without a limit there is nothing to save: no count probe.
+	srv2 := startResultsServer(t, rows)
+	if _, err := ListResults(context.Background(), srv2.client(), resCmdID, ResultsOptions{Sort: "-requestTime"}); err != nil {
+		t.Fatalf("ListResults: %v", err)
+	}
+	for _, l := range srv2.searchLimits() {
+		if l == 1 {
+			t.Errorf("a count probe was made without a limit: %v", srv2.searchLimits())
+		}
+	}
+}
+
+// A sort reads every result, so with a limit it is refused above
+// maxSortedResults, after one single-row request and before any full read.
+func TestListResults_SortedReadIsCapped(t *testing.T) {
+	ctx := context.Background()
+	rowsN := func(n int) []map[string]any {
+		var rows []map[string]any
+		for i := range n {
+			rows = append(rows, result(i, resCmdID, "ddd444ddd444ddd444ddd444", "2026-02-13T10:00:00Z", ok("x", i%3)))
+		}
+		return rows
+	}
+
+	over := startResultsServer(t, rowsN(maxSortedResults+1))
+	_, err := ListResults(ctx, over.client(), resCmdID, ResultsOptions{Sort: "exitCode", Limit: 5})
+	if err == nil || !strings.Contains(err.Error(), "cannot sort 1001 results") {
+		t.Errorf("want a refusal, got %v", err)
+	}
+	if fmt.Sprint(over.searchLimits()) != "[1]" {
+		t.Errorf("search requests with limits %v, want only the single-row probe", over.searchLimits())
+	}
+
+	at := startResultsServer(t, rowsN(maxSortedResults))
+	got, err := ListResults(ctx, at.client(), resCmdID, ResultsOptions{Sort: "exitCode", Limit: 5})
+	if err != nil {
+		t.Fatalf("a sort over exactly %d results was refused: %v", maxSortedResults, err)
+	}
+	if len(got.Data) != 5 || got.Total != maxSortedResults {
+		t.Errorf("got %d rows of %d", len(got.Data), got.Total)
+	}
+	if l := at.searchLimits(); len(l) == 0 || l[0] != 1 {
+		t.Errorf("the first search request should be the single-row probe, got limits %v", l)
+	}
+
+	// Without a limit every result is read and shown anyway: no cap.
+	if _, err := ListResults(ctx, over.client(), resCmdID, ResultsOptions{Sort: "exitCode"}); err != nil {
+		t.Errorf("a sort without a limit was refused: %v", err)
+	}
+}
+
+// Sorting on system looks up every device's hostname, so with a limit it is
+// refused above maxSortHostnames devices, before any lookup.
+func TestListResults_SystemSortIsCapped(t *testing.T) {
+	ctx := context.Background()
+	var many []map[string]any
+	for i := range maxSortHostnames + 1 {
+		many = append(many, result(i, resCmdID, fmt.Sprintf("d%023d", i), "2026-02-13T10:00:00Z", ok("x", 0)))
+	}
+
+	srv := startResultsServer(t, many)
+	_, err := ListResults(ctx, srv.client(), resCmdID, ResultsOptions{Sort: "system", Limit: 5})
+	if err == nil || !strings.Contains(err.Error(), "systemId") {
+		t.Errorf("want a refusal naming systemId, got %v", err)
+	}
+	if n := srv.lookups(); n != 0 {
+		t.Errorf("%d device lookups before refusing", n)
+	}
+
+	// systemId, the suggested alternative, needs lookups only for the rows
+	// returned.
+	srvID := startResultsServer(t, many)
+	if _, err := ListResults(ctx, srvID.client(), resCmdID, ResultsOptions{Sort: "systemId", Limit: 5}); err != nil {
+		t.Errorf("sort on systemId was refused: %v", err)
+	}
+	if n := srvID.lookups(); n != 5 {
+		t.Errorf("sort on systemId with limit 5: %d device lookups, want 5", n)
+	}
+
+	// systemId, or system with hostnames skipped, sorts on IDs: no lookups.
+	for _, opts := range []ResultsOptions{
+		{Sort: "systemId", Limit: 5, SkipHostnames: true},
+		{Sort: "system", Limit: 5, SkipHostnames: true},
+	} {
+		srv := startResultsServer(t, many)
+		if _, err := ListResults(ctx, srv.client(), resCmdID, opts); err != nil {
+			t.Errorf("%+v: %v", opts, err)
+		}
+		if n := srv.lookups(); n != 0 {
+			t.Errorf("%+v: %d device lookups", opts, n)
+		}
+	}
+
+	// Without a limit every row is shown, so every hostname is used.
+	if _, err := ListResults(ctx, startResultsServer(t, many).client(), resCmdID, ResultsOptions{Sort: "system"}); err != nil {
+		t.Errorf("sort on system without a limit was refused: %v", err)
+	}
+
+	// Many rows on few devices are fine.
+	var few []map[string]any
+	for i := range 150 {
+		few = append(few, result(i, resCmdID, fmt.Sprintf("d%023d", i%3), "2026-02-13T10:00:00Z", ok("x", 0)))
+	}
+	srv2 := startResultsServer(t, few)
+	if _, err := ListResults(ctx, srv2.client(), resCmdID, ResultsOptions{Sort: "system", Limit: 5}); err != nil {
+		t.Errorf("150 rows on 3 devices was refused: %v", err)
+	}
+	if n := srv2.lookups(); n != 3 {
+		t.Errorf("%d device lookups for 3 devices", n)
+	}
+}
+
+// A field mixing kinds sorts in a total order: numbers, then timestamps,
+// then other strings. Comparing timestamps as times but other strings as
+// text would not be transitive.
+func TestListResults_SortMixedKinds(t *testing.T) {
+	values := []any{"zz", 10, "2026-02-13T10:00:00Z", "2026-02-13T09:00:00Z", 2, "10:00 earlier text"}
+	var rows []map[string]any
+	for i, v := range values {
+		r := result(i, resCmdID, "ddd444ddd444ddd444ddd444", "2026-02-13T10:00:00Z", ok(fmt.Sprint(v), 0))
+		r["tag"] = v
+		rows = append(rows, r)
+	}
+	srv := startResultsServer(t, rows)
+	for _, sortField := range []string{"tag", "-tag"} {
+		got, err := ListResults(context.Background(), srv.client(), resCmdID, ResultsOptions{Sort: sortField})
+		if err != nil {
+			t.Fatalf("ListResults: %v", err)
+		}
+		var order []string
+		for _, r := range decode(t, got.Data) {
+			order = append(order, r["stdout"].(string))
+		}
+		want := "[2 10 2026-02-13T09:00:00Z 2026-02-13T10:00:00Z 10:00 earlier text zz]"
+		if sortField == "-tag" {
+			want = "[zz 10:00 earlier text 2026-02-13T10:00:00Z 2026-02-13T09:00:00Z 10 2]"
+		}
+		if fmt.Sprint(order) != want {
+			t.Errorf("sort %s: %v, want %v", sortField, order, want)
+		}
 	}
 }

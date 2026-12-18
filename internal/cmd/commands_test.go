@@ -3,9 +3,11 @@ package cmd
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -1295,8 +1297,9 @@ func startCommandsRunServer(t *testing.T, commands []map[string]any, devices []m
 			return
 		}
 
-		// V1: POST /search/commandresults filters on workflowId and pages
-		// with skip/limit, reporting the filtered totalCount.
+		// V1: POST /search/commandresults filters on workflowId, returns
+		// newest first and pages with skip/limit, reporting the filtered
+		// totalCount.
 		if r.URL.Path == "/search/commandresults" && r.Method == http.MethodPost {
 			var body struct {
 				Filter []string `json:"filter"`
@@ -1319,6 +1322,10 @@ func startCommandsRunServer(t *testing.T, commands []map[string]any, devices []m
 					filtered = matching
 				}
 			}
+			filtered = slices.Clone(filtered)
+			slices.SortStableFunc(filtered, func(a, b map[string]any) int {
+				return strings.Compare(fmt.Sprint(b["requestTime"]), fmt.Sprint(a["requestTime"]))
+			})
 			end := body.Skip + body.Limit
 			if end > len(filtered) {
 				end = len(filtered)
@@ -1690,6 +1697,10 @@ func TestCommandsResultsJSON(t *testing.T) {
 	if len(result) != 2 {
 		t.Errorf("expected 2 results, got %d", len(result))
 	}
+	// stderr is moved out of response.error, not copied.
+	if n := strings.Count(buf.String(), "permission denied"); n != 1 {
+		t.Errorf("stderr appears %d times in the JSON output, want once:\n%s", n, buf.String())
+	}
 }
 
 func TestCommandsResultsTable(t *testing.T) {
@@ -1732,14 +1743,19 @@ func TestCommandsResultsFlattenedFields(t *testing.T) {
 		t.Fatalf("invalid JSON: %v", err)
 	}
 
-	// First result should have stdout flattened from response.data.output.
-	if result[0]["stdout"] != "0 packages upgraded" {
-		t.Errorf("expected stdout '0 packages upgraded', got %v", result[0]["stdout"])
+	byID := map[string]map[string]any{}
+	for _, r := range result {
+		byID[r["_id"].(string)] = r
 	}
 
-	// Second result should have stderr flattened from response.error.
-	if result[1]["stderr"] != "permission denied" {
-		t.Errorf("expected stderr 'permission denied', got %v", result[1]["stderr"])
+	// stdout is flattened from response.data.output.
+	if got := byID["res111res111res111res111"]["stdout"]; got != "0 packages upgraded" {
+		t.Errorf("expected stdout '0 packages upgraded', got %v", got)
+	}
+
+	// stderr is flattened from response.error.
+	if got := byID["res222res222res222res222"]["stderr"]; got != "permission denied" {
+		t.Errorf("expected stderr 'permission denied', got %v", got)
 	}
 }
 

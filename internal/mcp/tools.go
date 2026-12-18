@@ -343,14 +343,20 @@ type resultsInput struct {
 }
 
 // commandResultsDefaultLimit bounds commands_results when no limit is given,
-// so a command run fleet-wide does not return thousands of results. With
-// commandResultFieldCap, ten results stay well under maxResultBytes.
-const commandResultsDefaultLimit = 10
+// so a command run fleet-wide does not return thousands of results.
+// commandResultsMaxLimit is the most one call may ask for. With the field
+// cap shrinking to fit (commandResultsResult), that many results of ordinary
+// output stay under maxResultBytes; output dense in characters JSON escapes
+// (<, >, &, control codes) can still exceed it, and is then refused cleanly.
+const (
+	commandResultsDefaultLimit = 10
+	commandResultsMaxLimit     = 50
+)
 
 type commandResultsInput struct {
 	Identifier string `json:"identifier" jsonschema:"Name or ID of the command"`
-	Limit      int    `json:"limit,omitempty" jsonschema:"Maximum number of results to return (default 10, newest first)"`
-	Sort       string `json:"sort,omitempty" jsonschema:"Result field to sort by, e.g. -requestTime (newest first) or exitCode. Prefix with - for descending. Applied before limit"`
+	Limit      int    `json:"limit,omitempty" jsonschema:"Maximum number of results to return: default 10, at most 50. Results are newest first"`
+	Sort       string `json:"sort,omitempty" jsonschema:"Optional result field to sort by instead of newest first, e.g. exitCode. Prefix with - for descending. Applied before limit; it reads every result, so it is refused for commands with over 1000 results. system sorts by hostname and is refused over 100 devices; systemId sorts by device ID"`
 }
 
 type policyCreateInput struct {
@@ -1935,20 +1941,23 @@ func (s *Server) registerCommandTools() {
 	)
 
 	addTypedTool(s, "commands_results", "List execution results for one JumpCloud command: device, exit code, stdout, stderr. "+
-		"Newest first, 10 by default. stdout, stderr and the script body are cut to their first and last 1000 bytes "+
-		"when longer (stdoutTruncated, stdoutBytes say so); `jc commands results` shows them in full.",
+		"Newest first, 10 by default, at most 50. Long stdout, stderr and script body are cut to their start and end "+
+		"so the response fits (stdoutTruncated, stdoutBytes say so); `jc commands results` shows them in full.",
 		func(ctx context.Context, req *mcp.CallToolRequest, args commandResultsInput) (*mcp.CallToolResult, any, error) {
 			client, err := newV1ClientFunc()
 			if err != nil {
 				return errorResult(fmt.Sprintf("creating API client: %v", err)), nil, nil
 			}
-			id, err := resolveV1(ctx, client, args.Identifier, resolve.CommandConfig)
-			if err != nil {
-				return errorResult(err.Error()), nil, nil
-			}
 			limit := args.Limit
 			if limit == 0 {
 				limit = commandResultsDefaultLimit
+			}
+			if limit < 0 || limit > commandResultsMaxLimit {
+				return errorResult(fmt.Sprintf("limit must be between 1 and %d, got %d", commandResultsMaxLimit, limit)), nil, nil
+			}
+			id, err := resolveV1(ctx, client, args.Identifier, resolve.CommandConfig)
+			if err != nil {
+				return errorResult(err.Error()), nil, nil
 			}
 			results, err := command.ListResults(ctx, client, id, command.ResultsOptions{Limit: limit, Sort: args.Sort})
 			if err != nil {

@@ -15,20 +15,41 @@ import (
 // along on every result: one health-check result was 26 KB of output plus a
 // script body of similar size. Uncapped, a handful of results — or a single
 // large one — exceeds maxResultBytes, and the tool fails outright, so an agent
-// could not even read the exit codes. Ten results at this cap stay well under
-// the guard. The CLI is not capped.
-const commandResultFieldCap = 2000
+// could not even read the exit codes. The CLI is not capped.
+//
+// This is the starting cap. JSON escapes <, > and & (and control characters
+// such as ANSI colour codes) to six bytes each, so the same cap can encode to
+// several times its size; commandResultsResult halves the cap until the
+// response fits, down to commandResultMinFieldCap.
+const (
+	commandResultFieldCap    = 2000
+	commandResultMinFieldCap = 125
+)
 
 var commandResultCappedFields = []string{"stdout", "stderr", "command"}
 
 // commandResultsResult builds the commands_results response: the list
 // envelope with each result's long fields capped, plus any warnings from the
 // lookup (e.g. a device whose hostname could not be read, which is why its
-// `system` shows an ID).
+// `system` shows an ID). The cap shrinks until the response, encoded as
+// jsonResult encodes it, fits in maxResultBytes; if it still does not fit at
+// the smallest cap, it is returned as is and jsonResult refuses it.
 func commandResultsResult(results *command.Results) map[string]any {
+	for limit := commandResultFieldCap; ; limit /= 2 {
+		env := commandResultsEnvelope(results, limit)
+		if limit/2 < commandResultMinFieldCap {
+			return env
+		}
+		if b, err := json.MarshalIndent(env, "", "  "); err == nil && len(b) <= maxResultBytes {
+			return env
+		}
+	}
+}
+
+func commandResultsEnvelope(results *command.Results, limit int) map[string]any {
 	rows := make([]json.RawMessage, 0, len(results.Data))
 	for _, raw := range results.Data {
-		rows = append(rows, capCommandResult(raw, commandResultFieldCap))
+		rows = append(rows, capCommandResult(raw, limit))
 	}
 	env := map[string]any{
 		"data":     rows,

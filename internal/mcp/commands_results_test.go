@@ -168,3 +168,153 @@ func TestCapCommandResult_KeepsUTF8Whole(t *testing.T) {
 		t.Error("a short result was rewritten")
 	}
 }
+
+// startCommandResultsMock serves POST /search/commandresults from results,
+// filtered on workflowId the way the API does unless ignoreFilter is set.
+func startCommandResultsMock(t *testing.T, results []map[string]any, ignoreFilter bool) {
+	t.Helper()
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case r.Method == http.MethodPost && r.URL.Path == "/api/search/commandresults":
+			var body struct {
+				Filter []string `json:"filter"`
+				Skip   int      `json:"skip"`
+				Limit  int      `json:"limit"`
+			}
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			matching := results
+			if !ignoreFilter {
+				matching = nil
+				for _, res := range results {
+					if len(body.Filter) == 1 && body.Filter[0] == "workflowId:$eq:"+res["workflowId"].(string) {
+						matching = append(matching, res)
+					}
+				}
+			}
+			end := min(body.Skip+body.Limit, len(matching))
+			page := []map[string]any{}
+			if body.Skip < len(matching) {
+				page = matching[body.Skip:end]
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{"results": page, "totalCount": len(matching)})
+		case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/api/systems/"):
+			_ = json.NewEncoder(w).Encode(map[string]any{"hostname": "SERVER-01"})
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	t.Cleanup(ts.Close)
+	overrideV1ClientForTest(t, ts.URL)
+}
+
+func commandResultRows(n int, cmdID, command, output, stderr string) []map[string]any {
+	var rows []map[string]any
+	for i := range n {
+		rows = append(rows, map[string]any{
+			"_id": fmt.Sprintf("res%021d", i), "workflowId": cmdID, "system": "aabbccddee112233aabbcc02",
+			"command": command, "requestTime": fmt.Sprintf("2026-02-13T10:00:%02dZ", i),
+			"response": map[string]any{"data": map[string]any{"output": output, "exitCode": 1}, "error": stderr},
+		})
+	}
+	return rows
+}
+
+// The guard in command.ListResults is what keeps another command's output
+// from an agent if the API ignores the filter; this mock does.
+func TestMCP_CommandsResults_RefusesWhenFilterIgnored(t *testing.T) {
+	setupToolTest(t)
+	const cmdID = "aabbccddee112233aabbcc01"
+	rows := commandResultRows(1, cmdID, "echo", "mine", "")
+	rows = append(rows, commandResultRows(1, "ffffffffffffffffffffffff", "echo", "SECRET OF ANOTHER COMMAND", "")...)
+	startCommandResultsMock(t, rows, true)
+
+	cs := connectToolTestServer(t, Options{})
+	result := callTool(t, cs, "commands_results", map[string]any{"identifier": cmdID})
+	text := getResultText(t, result)
+	if !result.IsError || !strings.Contains(text, "another command") {
+		t.Errorf("want a refusal, got error=%v: %.300s", result.IsError, text)
+	}
+	if strings.Contains(text, "SECRET OF ANOTHER COMMAND") {
+		t.Error("another command's output reached the agent")
+	}
+}
+
+// response.error was copied into stderr rather than moved, so the full
+// stderr travelled past the cap and ten large ones failed the call.
+func TestMCP_CommandsResults_CapsStderr(t *testing.T) {
+	setupToolTest(t)
+	const cmdID = "aabbccddee112233aabbcc01"
+	big := "ERR" + strings.Repeat("e", 50_000)
+	startCommandResultsMock(t, commandResultRows(10, cmdID, "echo", "", big), false)
+
+	cs := connectToolTestServer(t, Options{})
+	result := callTool(t, cs, "commands_results", map[string]any{"identifier": cmdID})
+	text := getResultText(t, result)
+	if result.IsError {
+		t.Fatalf("the tool failed instead of capping stderr: %.300s", text)
+	}
+	if len(text) > 40_000 {
+		t.Errorf("ten capped rows took %d bytes; the full stderr is still in the response", len(text))
+	}
+	var env struct {
+		Data []map[string]any `json:"data"`
+	}
+	if err := json.Unmarshal([]byte(text), &env); err != nil {
+		t.Fatalf("not the envelope: %v", err)
+	}
+	if env.Data[0]["stderrTruncated"] != true {
+		t.Errorf("stderr not marked as truncated: %v", env.Data[0]["stderrTruncated"])
+	}
+}
+
+// JSON escapes <, > and & to six bytes each, so ten rows of HTML-heavy
+// output exceeded maxResultBytes even at the field cap. The cap shrinks
+// until the response fits.
+func TestMCP_CommandsResults_FitsEscapeHeavyOutput(t *testing.T) {
+	setupToolTest(t)
+	const cmdID = "aabbccddee112233aabbcc01"
+	html := strings.Repeat("<a&b>", 6_000)
+	startCommandResultsMock(t, commandResultRows(10, cmdID, html, html, html), false)
+
+	cs := connectToolTestServer(t, Options{})
+	result := callTool(t, cs, "commands_results", map[string]any{"identifier": cmdID})
+	text := getResultText(t, result)
+	if result.IsError {
+		t.Fatalf("escape-heavy output failed the call: %.300s", text)
+	}
+	if len(text) > maxResultBytes {
+		t.Errorf("%d bytes exceeds maxResultBytes", len(text))
+	}
+	if !strings.Contains(text, "bytes omitted") {
+		t.Error("the shrunk fields are not marked")
+	}
+}
+
+func TestMCP_CommandsResults_LimitBounds(t *testing.T) {
+	setupToolTest(t)
+	const cmdID = "aabbccddee112233aabbcc01"
+	// Realistic rows: a few KB of output and script body each.
+	rows := commandResultRows(60, cmdID, strings.Repeat("echo step\n", 600), strings.Repeat("line of output\n", 400), "")
+	startCommandResultsMock(t, rows, false)
+	cs := connectToolTestServer(t, Options{})
+
+	result := callTool(t, cs, "commands_results", map[string]any{"identifier": cmdID, "limit": commandResultsMaxLimit})
+	text := getResultText(t, result)
+	if result.IsError {
+		t.Fatalf("limit %d failed: %.300s", commandResultsMaxLimit, text)
+	}
+	var env struct {
+		Returned int `json:"returned"`
+	}
+	if err := json.Unmarshal([]byte(text), &env); err != nil || env.Returned != commandResultsMaxLimit {
+		t.Errorf("want %d rows, got %d (%v)", commandResultsMaxLimit, env.Returned, err)
+	}
+
+	for _, limit := range []int{commandResultsMaxLimit + 1, -1} {
+		result := callTool(t, cs, "commands_results", map[string]any{"identifier": cmdID, "limit": limit})
+		if text := getResultText(t, result); !result.IsError || !strings.Contains(text, "at most") && !strings.Contains(text, "between 1 and") {
+			t.Errorf("limit %d: want a refusal naming the bounds, got error=%v: %.200s", limit, result.IsError, text)
+		}
+	}
+}
