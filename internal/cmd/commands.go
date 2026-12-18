@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/spf13/cobra"
 	"github.com/spf13/viper"
@@ -369,7 +370,7 @@ func runCommandsUpdate(cmd *cobra.Command, identifier, name, commandBody, comman
 				continue
 			}
 			if k == "command" {
-				effects = append(effects, "command: "+truncateForPlan(now))
+				effects = append(effects, commandBodyChange(before[k], obj[k]))
 				continue
 			}
 			effects = append(effects, fmt.Sprintf("%s: %s → %s", k, old, now))
@@ -737,11 +738,6 @@ Examples:
 }
 
 func runCommandsTrigger(cmd *cobra.Command, triggerName, data string) error {
-	client, err := newV1Client()
-	if err != nil {
-		return err
-	}
-
 	var body any
 	if data != "" {
 		var parsed map[string]any
@@ -765,6 +761,11 @@ func runCommandsTrigger(cmd *cobra.Command, triggerName, data string) error {
 		})
 	}
 
+	client, err := newV1Client()
+	if err != nil {
+		return err
+	}
+
 	result, err := client.Post(cmd.Context(), "/command/trigger/"+triggerName, body)
 	if err != nil {
 		return err
@@ -772,6 +773,30 @@ func runCommandsTrigger(cmd *cobra.Command, triggerName, data string) error {
 
 	opts := output.CurrentOptions()
 	return output.WriteSingle(cmd.OutOrStdout(), result, opts)
+}
+
+// commandBodyChange describes a changed script body for the update plan. The
+// new body is shown shortened and on one line, so a change the shortened text
+// cannot show (whitespace, or past the cut) would look like no change; the
+// lengths, and a whitespace-only note, make it visible.
+func commandBodyChange(old, now any) string {
+	oldBody, _ := old.(string)
+	newBody, _ := now.(string)
+	note := fmt.Sprintf("changed, %d → %d chars", utf8.RuneCountInString(oldBody), utf8.RuneCountInString(newBody))
+	if collapseSpaces(oldBody) == collapseSpaces(newBody) {
+		note += ", whitespace only"
+	}
+	return fmt.Sprintf("command: (%s) %s", note, truncateForPlan(newBody))
+}
+
+// collapseSpaces collapses spaces and tabs within each line but keeps line
+// breaks, which change how a script runs.
+func collapseSpaces(body string) string {
+	lines := strings.Split(strings.ReplaceAll(body, "\r\n", "\n"), "\n")
+	for i, line := range lines {
+		lines[i] = strings.Join(strings.Fields(line), " ")
+	}
+	return strings.Join(lines, "\n")
 }
 
 // planValue renders a field value for a plan; missing and empty read alike.
