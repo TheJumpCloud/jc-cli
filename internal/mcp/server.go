@@ -33,6 +33,9 @@ type Server struct {
 	signer     manifestSigner
 	toolNames  []string // registered tool names, in registration order
 
+	// hiddenWrites names the write tools read-only mode did not register.
+	hiddenWrites map[string]bool
+
 	mu       sync.Mutex
 	listener net.Listener // SSE listener, set during RunSSE
 }
@@ -41,7 +44,7 @@ type Server struct {
 type Options struct {
 	// RateLimit is the maximum tool calls per minute. 0 means default (60).
 	RateLimit int
-	// ReadOnly disables all mutation tools.
+	// ReadOnly lists only read tools: write tools are not registered, and a call to one by name is refused.
 	ReadOnly bool
 	// AuditEnabled enables audit logging. When false and AuditLogPath is empty,
 	// no audit log file is created.
@@ -201,6 +204,10 @@ func NewServer(opts Options) (*Server, error) {
 		toolFilter: newToolFilter(opts.AllowedTools, opts.BlockedTools),
 		stepUp:     stepUp,
 		signer:     signer,
+	}
+
+	if s.readOnly {
+		mcpServer.AddReceivingMiddleware(s.readOnlyMiddleware)
 	}
 
 	s.registerTools()

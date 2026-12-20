@@ -1973,6 +1973,13 @@ func (s *Server) registerCommandTools() {
 
 	addTypedTool(s, "commands_trigger", "Fire a command trigger by name. Triggers run pre-configured commands without needing a command ID.",
 		func(ctx context.Context, req *mcp.CallToolRequest, args commandTriggerInput) (*mcp.CallToolResult, any, error) {
+			// Read-only mode hides this tool (readonly_tools.go); this is the
+			// second line of defence. Before JCCLI-15 it had no read-only
+			// check, so --read-only did not stop a trigger from running
+			// commands on devices.
+			if res := s.refuseReadOnly("commands_trigger", args.Execute); res != nil {
+				return res, nil, nil
+			}
 			client, err := newV1ClientFunc()
 			if err != nil {
 				return errorResult(fmt.Sprintf("creating API client: %v", err)), nil, nil
@@ -4284,6 +4291,10 @@ type recipeListData struct {
 	Recipes []recipeListEntry `json:"recipes"`
 	// Warnings names user recipe files that failed to parse and were skipped.
 	Warnings []string `json:"warnings,omitempty"`
+	// ReadOnly is set by the recipe runner app when the server is read-only:
+	// recipe_run is not listed there, so the app disables Plan and Run
+	// instead of showing the raw tool error.
+	ReadOnly bool `json:"read_only,omitempty"`
 }
 
 // fetchRecipeListData enumerates the recipe catalog (built-in first, then
@@ -4659,7 +4670,7 @@ func describeCommand(parts []string) string {
 // addTool wraps mcp.AddTool with rate limiting and audit logging.
 // Tools that are filtered out by the allow/block list are not registered.
 func (s *Server) addTool(name, description string, handler func(ctx context.Context, req *mcp.CallToolRequest, args struct{}) (*mcp.CallToolResult, any, error)) {
-	if !s.toolFilter.isAllowed(name) {
+	if !s.shouldRegister(name) {
 		return
 	}
 
@@ -5612,7 +5623,7 @@ func (s *Server) registerDuoTools() {
 // addTypedTool wraps mcp.AddTool with typed input args, rate limiting, and audit logging.
 // Tools that are filtered out by the allow/block list are not registered.
 func addTypedTool[In any](s *Server, name, description string, handler func(ctx context.Context, req *mcp.CallToolRequest, args In) (*mcp.CallToolResult, any, error)) {
-	if !s.toolFilter.isAllowed(name) {
+	if !s.shouldRegister(name) {
 		return
 	}
 
@@ -5711,7 +5722,7 @@ func addTypedTool[In any](s *Server, name, description string, handler func(ctx 
 // failure (the *mcp.CallToolResult is built here so the audit log path
 // is identical to the gate-failure path).
 func addTypedToolWithPreFlight[In any](s *Server, name, description string, preFlight func(In) error, handler func(ctx context.Context, req *mcp.CallToolRequest, args In) (*mcp.CallToolResult, any, error)) {
-	if !s.toolFilter.isAllowed(name) {
+	if !s.shouldRegister(name) {
 		return
 	}
 
