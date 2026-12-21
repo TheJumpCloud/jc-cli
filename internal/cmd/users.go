@@ -677,6 +677,15 @@ func runUsersResetMFA(cmd *cobra.Command, identifier string) error {
 		return fmt.Errorf("parsing user data: %w", err)
 	}
 
+	if viper.GetBool("plan") {
+		return renderPlan(cmd, &plan.Plan{
+			Action:   "reset MFA",
+			Resource: "user",
+			Target:   user.Username,
+			Effects:  []string{fmt.Sprintf("Reset MFA enrollment for user %s; the user must re-enroll in MFA on next login", user.Username)},
+		})
+	}
+
 	_, err = client.Post(cmd.Context(), "/systemusers/"+id+"/resetmfa", nil)
 	if err != nil {
 		return err
@@ -721,6 +730,15 @@ func runUsersResetPassword(cmd *cobra.Command, identifier string) error {
 	}
 	if err := json.Unmarshal(userData, &user); err != nil {
 		return fmt.Errorf("parsing user data: %w", err)
+	}
+
+	if viper.GetBool("plan") {
+		return renderPlan(cmd, &plan.Plan{
+			Action:   "reset password",
+			Resource: "user",
+			Target:   user.Username,
+			Effects:  []string{fmt.Sprintf("Expire the password of user %s; the user is prompted to set a new one", user.Username)},
+		})
 	}
 
 	_, err = client.Post(cmd.Context(), "/systemusers/"+id+"/expire", nil)
