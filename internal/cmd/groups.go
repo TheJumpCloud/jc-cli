@@ -1159,6 +1159,10 @@ func runGroupsRemoveUserFromAll(cmd *cobra.Command, userIdentifier string) error
 		return err
 	}
 
+	if viper.GetBool("plan") {
+		return planRemoveUserFromAll(cmd, v2Client, userID, userIdentifier, result.Data)
+	}
+
 	var removed, unreadable int
 	for _, raw := range result.Data {
 		var g struct {
@@ -1199,6 +1203,50 @@ func runGroupsRemoveUserFromAll(cmd *cobra.Command, userIdentifier string) error
 	}
 
 	return nil
+}
+
+// planRemoveUserFromAll previews `remove-member --all`. It reads the user's
+// memberships (GET only) so the plan names just the groups the user is in; the
+// real run tries every group and treats 404 as "not a member".
+func planRemoveUserFromAll(cmd *cobra.Command, v2Client *api.V2Client, userID, userIdentifier string, groups []json.RawMessage) error {
+	memberOf, err := v2Client.ListAll(cmd.Context(), "/users/"+userID+"/memberof", api.V2ListOptions{})
+	if err != nil {
+		return fmt.Errorf("reading group memberships of %q: %w", userIdentifier, err)
+	}
+	memberIDs := map[string]bool{}
+	for i, raw := range memberOf.Data {
+		var m struct {
+			ID string `json:"id"`
+		}
+		if err := json.Unmarshal(raw, &m); err != nil || m.ID == "" {
+			return fmt.Errorf("group association %d of %d did not decode; cannot plan without it", i+1, len(memberOf.Data))
+		}
+		memberIDs[m.ID] = true
+	}
+
+	var effects []string
+	for _, raw := range groups {
+		var g struct {
+			ID   string `json:"id"`
+			Name string `json:"name"`
+		}
+		if err := json.Unmarshal(raw, &g); err != nil {
+			return fmt.Errorf("a user group record did not decode; cannot plan without it: %w", err)
+		}
+		if memberIDs[g.ID] {
+			effects = append(effects, fmt.Sprintf("Remove user %s from group %s", userIdentifier, g.Name))
+		}
+	}
+	if len(effects) == 0 {
+		effects = []string{fmt.Sprintf("User %s is not a member of any user group; nothing to remove", userIdentifier)}
+	}
+	return renderPlan(cmd, &plan.Plan{
+		Action:     "remove member",
+		Resource:   "user groups",
+		Target:     userIdentifier,
+		Effects:    effects,
+		Reversible: true,
+	})
 }
 
 // asAPIError checks if an error is an *api.APIError and returns it.
