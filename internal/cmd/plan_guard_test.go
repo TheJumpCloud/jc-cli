@@ -7,6 +7,8 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"regexp"
 	"sort"
 	"strings"
@@ -33,80 +35,55 @@ import (
 
 const planGuardID = "aaa111aaa111aaa111aaa111"
 
-// planGuardReadOnlyPosts are POST endpoints that read: searches, Directory
-// Insights queries and previews. Matched as a suffix of the request path.
-var planGuardReadOnlyPosts = []string{
-	"/search/systemusers",
-	"/search/systems",
-	"/search/commands",
-	"/events",
-	"/events/count",
-	"/events/distinct",
-	"/validate",
-	"/preview",
-}
+// planGuardReadOnlyPosts are POST endpoints that only read (searches, Insights
+// queries, previews), matched as the exact request path. It is empty on
+// purpose: no leaf sends a POST while planning today. Add an exact path only
+// for a POST that cannot change anything; a suffix or prefix would also let a
+// future write with the same ending through.
+var planGuardReadOnlyPosts = []string{}
 
 // planGuardUnreached lists the leaves whose generic placeholder run does not
 // end in a plan (exit code 10), with the reason. They still may not write.
 const planGuardReasonFile = "reads a file the generic run cannot supply (CSV, report, rule or workflow file, compose config)"
 const planGuardReasonEnum = "needs a value from a catalog or enum (bundle, recipe, payload, report type, service, email type, OS family) that a placeholder cannot stand in for"
-const planGuardReasonFlags = "needs a field, URL or extra flag the generic run does not pass"
 const planGuardReasonRecord = "needs a record the stub does not serve (a rule on a directory, a response shape the stub lacks)"
 const planGuardReasonWrapper = "wraps another command: takes its arguments after --, plans per profile"
 const planGuardReasonGraph = "graph bind and unbind need a valid source/target type pair"
 
 var planGuardUnreached = map[string]string{
-	"jc ad translation-rules bulk":               planGuardReasonFile,
-	"jc alerts rules create":                     planGuardReasonFile,
-	"jc alerts rules update":                     planGuardReasonFile,
-	"jc apple-mdm payloads compose":              planGuardReasonFile,
-	"jc bulk admins":                             planGuardReasonFile,
-	"jc bulk device-groups":                      planGuardReasonFile,
-	"jc bulk devices":                            planGuardReasonFile,
-	"jc bulk user-groups":                        planGuardReasonFile,
-	"jc bulk users":                              planGuardReasonFile,
-	"jc reports builder create":                  planGuardReasonFile,
-	"jc reports builder update":                  planGuardReasonFile,
-	"jc reports custom create":                   planGuardReasonFile,
-	"jc reports custom update":                   planGuardReasonFile,
-	"jc reports scheduled create":                planGuardReasonFile,
-	"jc reports scheduled update":                planGuardReasonFile,
-	"jc workflows create":                        planGuardReasonFile,
-	"jc apple-mdm ade-settings update":           planGuardReasonEnum,
-	"jc apple-mdm lost-mode enable":              planGuardReasonEnum,
-	"jc apple-mdm os-update schedule":            planGuardReasonEnum,
-	"jc apple-mdm payloads create-policy":        planGuardReasonEnum,
-	"jc bundle apply":                            planGuardReasonEnum,
-	"jc custom-emails delete":                    planGuardReasonEnum,
-	"jc custom-emails update":                    planGuardReasonEnum,
-	"jc devices settings sign-in set":            planGuardReasonEnum,
-	"jc insights reports request":                planGuardReasonEnum,
-	"jc insights save":                           planGuardReasonEnum,
-	"jc recipe run":                              planGuardReasonEnum,
-	"jc reports export":                          planGuardReasonEnum,
-	"jc windows-mdm oma-uri create-policy":       planGuardReasonEnum,
-	"jc windows-mdm registry create-policy":      planGuardReasonEnum,
-	"jc alerts bulk-update":                      planGuardReasonFlags,
-	"jc identity-risk events resolve":            planGuardReasonFlags,
-	"jc notification-channels create":            planGuardReasonFlags,
-	"jc password-policies set-precedence":        planGuardReasonFlags,
-	"jc password-vault websites create":          planGuardReasonFlags,
-	"jc privileged-access blocking-rules update": planGuardReasonFlags,
-	"jc privileged-access databases update":      planGuardReasonFlags,
-	"jc privileged-access servers update":        planGuardReasonFlags,
-	"jc privileged-access websites update":       planGuardReasonFlags,
-	"jc workflows update":                        planGuardReasonFlags,
-	"jc ad translation-rules delete":             planGuardReasonRecord,
-	"jc devices settings password-sync set":      planGuardReasonRecord,
-	"jc identity-risk settings set":              planGuardReasonRecord,
-	"jc workflows delete":                        planGuardReasonRecord,
-	"jc workflows trigger":                       planGuardReasonRecord,
-	"jc multi":                                   planGuardReasonWrapper,
-	"jc gsuite import-users":                     "lists the users a directory could import and writes nothing; classed mutating for the name",
-	"jc office365 import-users":                  "lists the users a directory could import and writes nothing; classed mutating for the name",
-	"jc password-policies update":                "needs a current policy that differs from the change; the stub's record yields \"no changes\" before the plan",
-	"jc graph bind":                              planGuardReasonGraph,
-	"jc graph unbind":                            planGuardReasonGraph,
+	"jc ad translation-rules bulk":          planGuardReasonFile,
+	"jc alerts rules create":                planGuardReasonFile,
+	"jc alerts rules update":                planGuardReasonFile,
+	"jc apple-mdm payloads compose":         planGuardReasonFile,
+	"jc bulk admins":                        planGuardReasonFile,
+	"jc bulk device-groups":                 planGuardReasonFile,
+	"jc bulk devices":                       planGuardReasonFile,
+	"jc bulk user-groups":                   planGuardReasonFile,
+	"jc bulk users":                         planGuardReasonFile,
+	"jc reports builder create":             planGuardReasonFile,
+	"jc reports builder update":             planGuardReasonFile,
+	"jc reports custom create":              planGuardReasonFile,
+	"jc reports custom update":              planGuardReasonFile,
+	"jc reports scheduled create":           planGuardReasonFile,
+	"jc reports scheduled update":           planGuardReasonFile,
+	"jc workflows create":                   planGuardReasonFile,
+	"jc apple-mdm ade-settings update":      planGuardReasonEnum,
+	"jc apple-mdm os-update schedule":       planGuardReasonEnum,
+	"jc apple-mdm payloads create-policy":   planGuardReasonEnum,
+	"jc bundle apply":                       planGuardReasonEnum,
+	"jc insights save":                      planGuardReasonEnum,
+	"jc recipe run":                         planGuardReasonEnum,
+	"jc reports export":                     planGuardReasonEnum,
+	"jc windows-mdm oma-uri create-policy":  planGuardReasonEnum,
+	"jc windows-mdm registry create-policy": planGuardReasonEnum,
+	"jc workflows update":                   "the stub's workflow record has no DSL, and update validates the stored DSL before planning",
+	"jc identity-risk settings set":         planGuardReasonRecord,
+	"jc multi":                              planGuardReasonWrapper,
+	"jc gsuite import-users":                "lists the users a directory could import and writes nothing; classed mutating for the name",
+	"jc office365 import-users":             "lists the users a directory could import and writes nothing; classed mutating for the name",
+	"jc password-policies update":           "needs a current policy that differs from the change; the stub's record yields \"no changes\" before the plan",
+	"jc graph bind":                         planGuardReasonGraph,
+	"jc graph unbind":                       planGuardReasonGraph,
 }
 
 var (
@@ -125,9 +102,30 @@ func (s *planGuardServer) seen() []recordedRequest {
 	return append([]recordedRequest(nil), s.reqs...)
 }
 
+// planGuardRecord is the record the stub serves for any single resource.
+func planGuardRecord() map[string]any {
+	return map[string]any{
+		"_id": planGuardID, "id": planGuardID, "name": "x", "username": "x",
+		"email": "x@example.com", "hostname": "x", "displayName": "x", "type": "x",
+	}
+}
+
+// planGuardListBodies overrides what the stub serves on collection paths for
+// leaves whose lookup expects a different envelope than the default (a bare
+// array on V2, {results, totalCount} on V1).
+var planGuardListBodies = map[string]any{
+	"jc workflows delete":                   map[string]any{"results": []any{planGuardRecord()}, "totalCount": 1},
+	"jc workflows trigger":                  map[string]any{"results": []any{planGuardRecord()}, "totalCount": 1},
+	"jc custom-emails delete":               planGuardRecord(),
+	"jc devices settings sign-in set":       planGuardRecord(),
+	"jc devices settings password-sync set": planGuardRecord(),
+	"jc ad translation-rules delete":        map[string]any{"rules": []any{map[string]any{"objectId": planGuardID, "source": "x", "destination": "y"}}, "totalCount": 1},
+}
+
 // startPlanGuardServer answers GETs and records everything. v2 selects the
-// shape: V2 lists are bare arrays, V1 lists are {results, totalCount}.
-func startPlanGuardServer(t *testing.T, v2 bool) *planGuardServer {
+// shape: V2 lists are bare arrays, V1 lists are {results, totalCount}. A
+// non-nil listBody replaces the collection response on both.
+func startPlanGuardServer(t *testing.T, v2 bool, listBody any) *planGuardServer {
 	t.Helper()
 	s := &planGuardServer{}
 	idPath := regexp.MustCompile(`/[0-9a-f]{24}$`)
@@ -136,13 +134,12 @@ func startPlanGuardServer(t *testing.T, v2 bool) *planGuardServer {
 		s.reqs = append(s.reqs, recordedRequest{Method: r.Method, Path: r.URL.Path})
 		s.mu.Unlock()
 		w.Header().Set("Content-Type", "application/json")
-		one := map[string]any{
-			"_id": planGuardID, "id": planGuardID, "name": "x", "username": "x",
-			"email": "x@example.com", "hostname": "x", "displayName": "x", "type": "x",
-		}
+		one := planGuardRecord()
 		switch {
 		case idPath.MatchString(r.URL.Path):
 			_ = json.NewEncoder(w).Encode(one)
+		case listBody != nil:
+			_ = json.NewEncoder(w).Encode(listBody)
 		case v2:
 			_ = json.NewEncoder(w).Encode([]any{one})
 		default:
@@ -169,70 +166,86 @@ func planGuardValue(f *pflag.Flag) string {
 // need more than placeholders to get as far as planning: a field to change, a
 // valid enum value. The placeholder is planGuardID.
 var planGuardWith = map[string][]string{
-	"jc access-requests update":             {planGuardID, "--remarks", "x"},
-	"jc ad update":                          {planGuardID, "--use-case", "x"},
-	"jc admins update":                      {planGuardID, "--role", "x"},
-	"jc agent-groups add-member":            {planGuardID, "--agent", planGuardID},
-	"jc agent-groups remove-member":         {planGuardID, "--agent", planGuardID},
-	"jc agent-groups assign-app":            {planGuardID, "--app", planGuardID},
-	"jc agent-groups unassign-app":          {planGuardID, "--app", planGuardID},
-	"jc agent-groups create":                {"--name", "g"},
-	"jc agent-groups update":                {planGuardID, "--name", "g"},
-	"jc agents credentials create":          {planGuardID, "--stdout"},
-	"jc agents credentials update":          {planGuardID, planGuardID, "--auth-method", "client_secret_basic"},
-	"jc agents register":                    {"--name", "n", "--email", "a@example.com", "--owner", planGuardID},
-	"jc agents update":                      {planGuardID, "--name", "n"},
-	"jc alerts bulk-delete":                 {"--status", "open"},
-	"jc alerts status":                      {planGuardID, "open"},
-	"jc alerts rules status":                {planGuardID, "enabled"},
-	"jc apple-mdm erase":                    {planGuardID, planGuardID, "--confirm-erase"},
-	"jc custom-emails create":               {"--type", "password_expiration", "--subject", "x"},
-	"jc notification-channels create":       {"--name", "n", "--type", "webhook"},
-	"jc service-accounts create":            {"--name", "n", "--role", "x", "--auth-type", "api_key"},
-	"jc service-accounts rotate":            {planGuardID, "--auth-type", "api_key"},
-	"jc user-states create":                 {"--user", planGuardID, "--state", "suspended", "--start-date", "2030-01-01"},
-	"jc ldap samba-domain-update":           {planGuardID, "--domain-id", planGuardID, "--name", "n"},
-	"jc ad translation-rules update":        {planGuardID, planGuardID, "--source", "x"},
-	"jc apple-mdm update":                   {planGuardID, "--name", "n"},
-	"jc apps update":                        {planGuardID, "--display-label", "x"},
-	"jc assets accessories create":          {"--field", "Name=x"},
-	"jc assets accessories update":          {planGuardID, "--field", "Name=x"},
-	"jc assets devices create":              {"--field", "Name=x"},
-	"jc assets devices update":              {planGuardID, "--field", "Name=x"},
-	"jc assets locations create":            {"--field", "Name=x"},
-	"jc assets locations update":            {planGuardID, "--field", "Name=x"},
-	"jc auth-policies update":               {planGuardID, "--name", "n"},
-	"jc commands update":                    {planGuardID, "--name", "n"},
-	"jc devices update":                     {planGuardID, "--displayName", "n"},
-	"jc devices delete":                     {planGuardID},
-	"jc devices erase":                      {planGuardID, "--confirm-erase"},
-	"jc devices settings password-sync set": {"--enabled=true"},
-	"jc graph bind":                         {"--from", "user_group:" + planGuardID, "--to", "user:" + planGuardID},
-	"jc graph unbind":                       {"--from", "user_group:" + planGuardID, "--to", "user:" + planGuardID},
-	"jc groups add-member":                  {planGuardID, "--user", planGuardID},
-	"jc groups remove-member":               {planGuardID, "--user", planGuardID},
-	"jc groups device delete":               {planGuardID},
-	"jc groups device update":               {planGuardID, "--name", "n"},
-	"jc groups user delete":                 {planGuardID},
-	"jc groups user update":                 {planGuardID, "--name", "n"},
-	"jc identity-providers delete":          {planGuardID},
-	"jc identity-providers update":          {planGuardID, "--name", "n"},
-	"jc iplists update":                     {planGuardID, "--name", "n"},
-	"jc ldap update":                        {planGuardID, "--name", "n"},
-	"jc notification-channels update":       {planGuardID, "--name", "n"},
-	"jc org update":                         {planGuardID, "--name", "n"},
-	"jc password-policies update":           {planGuardID, "--disable", "expiration"},
-	"jc policies update":                    {planGuardID, "--name", "n"},
-	"jc policy-groups update":               {planGuardID, "--name", "n"},
-	"jc radius update":                      {planGuardID, "--name", "n"},
-	"jc roles update":                       {planGuardID, "--name", "n"},
-	"jc saas-management update":             {planGuardID, "--status", "x"},
-	"jc saved-views update":                 {planGuardID, "--name", "n"},
-	"jc software update":                    {planGuardID, "--name", "n"},
-	"jc users delete":                       {planGuardID},
-	"jc users update":                       {planGuardID, "--department", "x"},
-	"jc windows-mdm oma-uri create-policy":  {"--name", "n", "--setting", "x"},
-	"jc windows-mdm registry create-policy": {"--name", "n", "--key", `location=SOFTWARE\X,name=N,type=DWORD,data=1`},
+	"jc alerts bulk-update":                      {"--set-status", "resolved", "--severity", "high"},
+	"jc identity-risk events resolve":            {planGuardID, "--state", "safe"},
+	"jc privileged-access databases update":      {planGuardID, "--name", "n"},
+	"jc privileged-access websites update":       {planGuardID, "--name", "n"},
+	"jc privileged-access blocking-rules update": {planGuardID, "--name", "n"},
+	"jc privileged-access servers update":        {planGuardID, "--name", "n"},
+	"jc notification-channels create":            {"--name", "n", "--type", "webhook", "--url", "https://example.com/hook"},
+	"jc password-vault websites create":          {"n", "--uri", "https://example.com"},
+	"jc custom-emails update":                    {"password_expiration", "--subject", "x"},
+	"jc custom-emails delete":                    {"password_expiration"},
+	"jc devices settings sign-in set":            {"--os", "windows", "--enabled=true"},
+	"jc insights reports request":                {"os-version"},
+	"jc apple-mdm lost-mode enable":              {planGuardID, planGuardID, "--message", "x"},
+	"jc password-policies set-precedence":        {planGuardID + "=1"},
+	"jc workflows delete":                        {planGuardID},
+	"jc workflows trigger":                       {planGuardID},
+	"jc ad translation-rules delete":             {planGuardID, planGuardID},
+	"jc devices settings password-sync set":      {"--enabled=true"},
+	"jc access-requests update":                  {planGuardID, "--remarks", "x"},
+	"jc ad update":                               {planGuardID, "--use-case", "x"},
+	"jc admins update":                           {planGuardID, "--role", "x"},
+	"jc agent-groups add-member":                 {planGuardID, "--agent", planGuardID},
+	"jc agent-groups remove-member":              {planGuardID, "--agent", planGuardID},
+	"jc agent-groups assign-app":                 {planGuardID, "--app", planGuardID},
+	"jc agent-groups unassign-app":               {planGuardID, "--app", planGuardID},
+	"jc agent-groups create":                     {"--name", "g"},
+	"jc agent-groups update":                     {planGuardID, "--name", "g"},
+	"jc agents credentials create":               {planGuardID, "--stdout"},
+	"jc agents credentials update":               {planGuardID, planGuardID, "--auth-method", "client_secret_basic"},
+	"jc agents register":                         {"--name", "n", "--email", "a@example.com", "--owner", planGuardID},
+	"jc agents update":                           {planGuardID, "--name", "n"},
+	"jc alerts bulk-delete":                      {"--status", "open"},
+	"jc alerts status":                           {planGuardID, "open"},
+	"jc alerts rules status":                     {planGuardID, "enabled"},
+	"jc apple-mdm erase":                         {planGuardID, planGuardID, "--confirm-erase"},
+	"jc custom-emails create":                    {"--type", "password_expiration", "--subject", "x"},
+	"jc service-accounts create":                 {"--name", "n", "--role", "x", "--auth-type", "api_key"},
+	"jc service-accounts rotate":                 {planGuardID, "--auth-type", "api_key"},
+	"jc user-states create":                      {"--user", planGuardID, "--state", "suspended", "--start-date", "2030-01-01"},
+	"jc ldap samba-domain-update":                {planGuardID, "--domain-id", planGuardID, "--name", "n"},
+	"jc ad translation-rules update":             {planGuardID, planGuardID, "--source", "x"},
+	"jc apple-mdm update":                        {planGuardID, "--name", "n"},
+	"jc apps update":                             {planGuardID, "--display-label", "x"},
+	"jc assets accessories create":               {"--field", "Name=x"},
+	"jc assets accessories update":               {planGuardID, "--field", "Name=x"},
+	"jc assets devices create":                   {"--field", "Name=x"},
+	"jc assets devices update":                   {planGuardID, "--field", "Name=x"},
+	"jc assets locations create":                 {"--field", "Name=x"},
+	"jc assets locations update":                 {planGuardID, "--field", "Name=x"},
+	"jc auth-policies update":                    {planGuardID, "--name", "n"},
+	"jc commands update":                         {planGuardID, "--name", "n"},
+	"jc devices update":                          {planGuardID, "--displayName", "n"},
+	"jc devices delete":                          {planGuardID},
+	"jc devices erase":                           {planGuardID, "--confirm-erase"},
+	"jc graph bind":                              {"--from", "user_group:" + planGuardID, "--to", "user:" + planGuardID},
+	"jc graph unbind":                            {"--from", "user_group:" + planGuardID, "--to", "user:" + planGuardID},
+	"jc groups add-member":                       {planGuardID, "--user", planGuardID},
+	"jc groups remove-member":                    {planGuardID, "--user", planGuardID},
+	"jc groups device delete":                    {planGuardID},
+	"jc groups device update":                    {planGuardID, "--name", "n"},
+	"jc groups user delete":                      {planGuardID},
+	"jc groups user update":                      {planGuardID, "--name", "n"},
+	"jc identity-providers delete":               {planGuardID},
+	"jc identity-providers update":               {planGuardID, "--name", "n"},
+	"jc iplists update":                          {planGuardID, "--name", "n"},
+	"jc ldap update":                             {planGuardID, "--name", "n"},
+	"jc notification-channels update":            {planGuardID, "--name", "n"},
+	"jc org update":                              {planGuardID, "--name", "n"},
+	"jc password-policies update":                {planGuardID, "--disable", "expiration"},
+	"jc policies update":                         {planGuardID, "--name", "n"},
+	"jc policy-groups update":                    {planGuardID, "--name", "n"},
+	"jc radius update":                           {planGuardID, "--name", "n"},
+	"jc roles update":                            {planGuardID, "--name", "n"},
+	"jc saas-management update":                  {planGuardID, "--status", "x"},
+	"jc saved-views update":                      {planGuardID, "--name", "n"},
+	"jc software update":                         {planGuardID, "--name", "n"},
+	"jc users delete":                            {planGuardID},
+	"jc users update":                            {planGuardID, "--department", "x"},
+	"jc windows-mdm oma-uri create-policy":       {"--name", "n", "--setting", "x"},
+	"jc windows-mdm registry create-policy":      {"--name", "n", "--key", `location=SOFTWARE\X,name=N,type=DWORD,data=1`},
 }
 
 // planGuardArgs builds the argument list for a leaf: its path, then either the
@@ -263,15 +276,15 @@ func planGuardArgs(c *cobra.Command) []string {
 }
 
 func planGuardIsReadPost(path string) bool {
-	for _, suffix := range planGuardReadOnlyPosts {
-		if strings.HasSuffix(path, suffix) {
+	for _, p := range planGuardReadOnlyPosts {
+		if path == p {
 			return true
 		}
 	}
 	return false
 }
 
-func runPlanGuard(t *testing.T, args []string) (writes []recordedRequest, exit int, err error) {
+func runPlanGuard(t *testing.T, args []string, listBody any) (writes []recordedRequest, exit int, err error) {
 	t.Helper()
 	setupUsersTest(t)
 	t.Cleanup(func() {
@@ -280,8 +293,8 @@ func runPlanGuard(t *testing.T, args []string) (writes []recordedRequest, exit i
 	})
 	overrideIsStdinPiped(t, true)
 
-	v1 := startPlanGuardServer(t, false)
-	v2 := startPlanGuardServer(t, true)
+	v1 := startPlanGuardServer(t, false, listBody)
+	v2 := startPlanGuardServer(t, true, listBody)
 	overrideV1Client(t, v1.URL)
 	overrideV2Client(t, v2.URL)
 	// Clients built outside newV1Client/newV2Client must not reach the real API.
@@ -316,6 +329,45 @@ func runPlanGuard(t *testing.T, args []string) (writes []recordedRequest, exit i
 	return writes, exit, err
 }
 
+// planGuardVariants are extra argument lists for branches behind a flag that
+// the one-run-per-leaf loop never reaches. Each must end in a plan without a
+// write. "@FILE" is replaced by a file holding one placeholder identifier.
+var planGuardVariants = [][]string{
+	{"groups", "remove-member", "--all", "--user", planGuardID},
+	{"groups", "remove-member", planGuardID, "--device", planGuardID},
+	{"users", "reset-mfa", "--from-file", "@FILE"},
+	{"users", "reset-password", "--from-file", "@FILE"},
+	{"users", "delete", "--from-file", "@FILE"},
+}
+
+func TestPlanNeverWrites_FlagBranches(t *testing.T) {
+	file := filepath.Join(t.TempDir(), "ids.txt")
+	if err := os.WriteFile(file, []byte(planGuardID+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, variant := range planGuardVariants {
+		for _, flags := range [][]string{{"--plan"}, {"--dry-run"}, {"--plan", "--force"}} {
+			var args []string
+			for _, a := range variant {
+				if a == "@FILE" {
+					a = file
+				}
+				args = append(args, a)
+			}
+			args = append(args, flags...)
+			t.Run(strings.Join(variant, " ")+" "+strings.Join(flags, " "), func(t *testing.T) {
+				writes, exit, err := runPlanGuard(t, args, nil)
+				for _, w := range writes {
+					t.Errorf("%v sent %s %s: --plan must not write", args, w.Method, w.Path)
+				}
+				if exit != plan.ExitCodePlan {
+					t.Errorf("%v: exit %d (%v), want %d: the variant must reach its plan", args, exit, err, plan.ExitCodePlan)
+				}
+			})
+		}
+	}
+}
+
 func TestPlanNeverWrites_EveryMutatingLeaf(t *testing.T) {
 	var leaves []*cobra.Command
 	walkLeaves(NewRootCmd(), func(c *cobra.Command) {
@@ -335,7 +387,7 @@ func TestPlanNeverWrites_EveryMutatingLeaf(t *testing.T) {
 		for _, flags := range [][]string{{"--plan"}, {"--dry-run"}, {"--plan", "--force"}} {
 			args := append(append([]string{}, base...), flags...)
 			t.Run(path+" "+strings.Join(flags, " "), func(t *testing.T) {
-				writes, exit, err := runPlanGuard(t, args)
+				writes, exit, err := runPlanGuard(t, args, planGuardListBodies[path])
 				for _, w := range writes {
 					t.Errorf("%v sent %s %s: --plan must not write (add the plan check before the write, "+
 						"or allowlist the endpoint in planGuardReadOnlyPosts if it only reads)", args, w.Method, w.Path)

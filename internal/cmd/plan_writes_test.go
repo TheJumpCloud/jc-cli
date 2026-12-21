@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"strings"
 	"sync"
 	"testing"
@@ -40,12 +41,17 @@ func startPlanWritesServer(t *testing.T) *planWritesServer {
 	t.Helper()
 	s := &planWritesServer{}
 	s.Server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body map[string]any
+		_ = json.NewDecoder(r.Body).Decode(&body)
 		s.mu.Lock()
-		s.reqs = append(s.reqs, recordedRequest{Method: r.Method, Path: r.URL.Path})
+		s.reqs = append(s.reqs, recordedRequest{Method: r.Method, Path: r.URL.Path, Body: body})
 		s.mu.Unlock()
 		w.Header().Set("Content-Type", "application/json")
 		user := map[string]any{"_id": planUserID, "username": "qa-plan-user"}
 		switch {
+		case r.Method == http.MethodPost && r.URL.Path == "/usergroups/"+planGroupBID+"/members":
+			// The user is not in B: the API answers a remove with 404.
+			http.NotFound(w, r)
 		case r.Method == http.MethodGet && r.URL.Path == "/systemusers/"+planUserID:
 			_ = json.NewEncoder(w).Encode(user)
 		case r.Method == http.MethodGet && r.URL.Path == "/systemusers":
@@ -171,27 +177,65 @@ func TestPlanWrites_ValidationWinsOverPlan(t *testing.T) {
 
 // Without --plan the three commands still write.
 func TestPlanWrites_WithoutPlanStillWrites(t *testing.T) {
+	removeBody := map[string]any{"op": "remove", "type": "user", "id": planUserID}
+	type write struct {
+		path string
+		body map[string]any
+	}
 	cases := []struct {
-		args []string
-		want string
+		args    []string
+		want    []write
+		outHas  []string
+		outLack []string
 	}{
-		{[]string{"users", "reset-mfa", "qa-plan-user"}, "/systemusers/" + planUserID + "/resetmfa"},
-		{[]string{"users", "reset-password", "qa-plan-user"}, "/systemusers/" + planUserID + "/expire"},
-		{[]string{"groups", "remove-member", "--all", "--user", "qa-plan-user"}, "/usergroups/" + planGroupAID + "/members"},
+		{args: []string{"users", "reset-mfa", "qa-plan-user"},
+			want: []write{{"/systemusers/" + planUserID + "/resetmfa", nil}}},
+		{args: []string{"users", "reset-password", "qa-plan-user"},
+			want: []write{{"/systemusers/" + planUserID + "/expire", nil}}},
+		// The real run tries every group; B answers 404 and is skipped.
+		{args: []string{"groups", "remove-member", "--all", "--user", "qa-plan-user"},
+			want: []write{
+				{"/usergroups/" + planGroupAID + "/members", removeBody},
+				{"/usergroups/" + planGroupBID + "/members", removeBody},
+				{"/usergroups/" + planGroupCID + "/members", removeBody},
+			},
+			outHas:  []string{"qa-plan-group-a", "qa-plan-group-c"},
+			outLack: []string{"qa-plan-group-b"}},
 	}
 	for _, c := range cases {
-		srv, _, _, err := runPlanWrites(t, c.args...)
+		srv, out, _, err := runPlanWrites(t, c.args...)
 		if err != nil {
 			t.Errorf("%v: %v", c.args, err)
 		}
-		var wrote bool
+		var got []write
 		for _, r := range srv.seen() {
-			if r.Method == http.MethodPost && r.Path == c.want {
-				wrote = true
+			if r.Method != http.MethodGet {
+				if r.Method != http.MethodPost {
+					t.Errorf("%v: unexpected %s %s", c.args, r.Method, r.Path)
+				}
+				got = append(got, write{r.Path, r.Body})
 			}
 		}
-		if !wrote {
-			t.Errorf("%v: no POST to %s", c.args, c.want)
+		if len(got) != len(c.want) {
+			t.Fatalf("%v: got %d writes %v, want %d %v", c.args, len(got), got, len(c.want), c.want)
+		}
+		for i := range c.want {
+			if got[i].path != c.want[i].path {
+				t.Errorf("%v: write %d went to %s, want %s", c.args, i+1, got[i].path, c.want[i].path)
+			}
+			if c.want[i].body != nil && !reflect.DeepEqual(got[i].body, c.want[i].body) {
+				t.Errorf("%v: write %d body %v, want %v", c.args, i+1, got[i].body, c.want[i].body)
+			}
+		}
+		for _, s := range c.outHas {
+			if !strings.Contains(out, s) {
+				t.Errorf("%v: output lacks %q:\n%s", c.args, s, out)
+			}
+		}
+		for _, s := range c.outLack {
+			if strings.Contains(out, s) {
+				t.Errorf("%v: output mentions %q:\n%s", c.args, s, out)
+			}
 		}
 	}
 }
