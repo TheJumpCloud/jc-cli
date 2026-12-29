@@ -12,7 +12,7 @@ A date in the file would also defeat `make verify-generated`, which regenerates 
 
 | Source | Operations | SHA-256 | Derives |
 |---|---:|---|---|
-| <https://docs.jumpcloud.com/new/console/index.yaml> | 1031 | `eb924fab82fa3413ab6d28ad57e33a6150ca0324bfab1cb7a714bf927737007c` | `docs/API_COVERAGE.md`, `internal/workflow/operations.json` |
+| <https://docs.jumpcloud.com/new/console/index.yaml> | 1033 | `16091a52213862b5fa1eba46968d2f617087e0e75c437785d56d2f7a526b29f6` | `docs/API_COVERAGE.md`, `internal/workflow/operations.json` |
 | <https://docs.jumpcloud.com/new/api/insights/directory/index.yaml> | 9 | `0be6ce7f91f75539fd1bf18f19997a27a78a8e5b2d958cb18972d64797f05fa4` | `docs/API_COVERAGE.md` |
 
 The digest covers the whole document, so upstream reformatting or an edited description moves it while nothing jc derives changes. That is the point of the split: this file answers *is it the same document?*, and the regenerated artifacts answer *did anything we depend on change?*. A drift PR whose only diff is a digest means upstream republished and jc is unaffected.
